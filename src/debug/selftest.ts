@@ -18,6 +18,19 @@ export function armSelfTest(world: World, width: number, floor: number) {
 
   void listen("selftest", async () => {
     say(`engine: ${world.engine}`);
+    {
+      // Is the page being animated at all? A hidden or covered window is not.
+      let ticks = 0;
+      let on = true;
+      const tick = () => {
+        ticks++;
+        if (on) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      await wait(1000);
+      on = false;
+      say(`animation frames in one second: ${ticks}, page ${document.visibilityState}`);
+    }
     world.ledgesLocked = true;
     world.setLedges([], true);
     // --- looks: a row of cans, one of them swollen, then a pile ---------------
@@ -188,6 +201,7 @@ export function armSelfTest(world: World, width: number, floor: number) {
     const box = stopper.getBoundingClientRect();
     const sx = box.x + box.width / 2;
     const sy = box.y + box.height / 2;
+    const pooledBefore = world.pooled;
     mouse("mousedown", sx, sy, stopper);
     for (let i = 1; i <= 10; i++) {
       mouse("mousemove", sx + i * 14, sy - i * 10);
@@ -197,7 +211,7 @@ export function armSelfTest(world: World, width: number, floor: number) {
     await wait(1800);
     say(`stopper dragged out: whirlpool ${vortex.hidden ? "hidden" : `shown, ${vortex.style.width} wide`}, draining=${world.wet}`);
     await wait(11000);
-    say(`after draining by drag: wet=${world.wet} liquid=${world.liquid.particles}`);
+    say(`after draining by drag: ${((world.pooled / Math.max(1, pooledBefore)) * 100).toFixed(1)}% of the pool is left`);
     const out = stopper.getBoundingClientRect();
     mouse("mousedown", out.x + out.width / 2, out.y + out.height / 2, stopper);
     mouse("mousemove", sx, sy);

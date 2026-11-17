@@ -253,6 +253,12 @@ export class World {
     return { particles: this.fluidInfo[0], base: this.fluidInfo[1], load: this.fluidInfo[5], funnel: this.fluidInfo[6] };
   }
 
+  /** Roughly how much liquid is pooled on the floor, in square pixels. */
+  get pooled() {
+    if (this.gpu) return this.gpu.depths.reduce((sum, d) => sum + d, 0) * this.gpu.columnWidth;
+    return this.fluidInfo[0] * PARTICLE_AREA + this.fluidInfo[1] * this.bounds.width;
+  }
+
   /** Where the most recently summoned can is now. */
   newest() {
     const n = this.count;
