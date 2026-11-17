@@ -36,7 +36,9 @@ export type Settings = {
   evaporation: boolean;
   /** Which liquid solver runs: "cpu" is the Position Based Fluids one,
    *  "gpu" the MLS-MPM one with far finer liquid (needs WebGPU). */
-  fluidEngine: "cpu" | "gpu";
+  /** "pool": height-field water with droplets, the default. "flip": FLIP particles (GPU). "gpu": the earlier MLS-MPM solver. "cpu":
+   *  the PBF solver, used where WebGPU is missing. */
+  fluidEngine: "pool" | "flip" | "cpu" | "gpu";
   /** Marks settings saved since the GPU liquid became the default. */
   engineDefault: number;
   /** Oldest cans are cleared away beyond this many. */
@@ -59,8 +61,8 @@ export const DEFAULTS: Settings = {
   drinkVolume: 7,
   burstPower: 1,
   evaporation: false,
-  fluidEngine: "gpu",
-  engineDefault: 2,
+  fluidEngine: "pool",
+  engineDefault: 4,
   maxCans: 200,
   shortcuts: {
     summon: "Control+Alt+KeyE",
@@ -81,7 +83,10 @@ function read(): Settings {
     if (typeof saved.slapLevel !== "number") delete saved.slapLevel;
     // The GPU liquid became the default (the CPU one bogs down once much
     // has been poured); a choice saved before that is started over once.
-    if (!(saved as { engineDefault?: number }).engineDefault) delete saved.fluidEngine;
+    if (((saved as { engineDefault?: number }).engineDefault ?? 0) < 4) {
+      delete saved.fluidEngine;
+      delete (saved as { engineDefault?: number }).engineDefault;
+    }
     return { ...DEFAULTS, ...saved, shortcuts: { ...DEFAULTS.shortcuts, ...saved.shortcuts } };
   } catch {
     return structuredClone(DEFAULTS);

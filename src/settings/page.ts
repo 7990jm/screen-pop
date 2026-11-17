@@ -144,7 +144,8 @@ refreshers.push(() => {
 });
 
 const engine = el("select", {},
-  el("option", { value: "gpu" }, "기본 (GPU · MLS-MPM)"), el("option", { value: "cpu" }, "예비 (CPU · PBF, 물이 많으면 느려짐)"));
+  el("option", { value: "pool" }, "물 (수면 높이 + 물방울)"), el("option", { value: "flip" }, "입자 물 (GPU · FLIP)"), el("option", { value: "gpu" }, "이전 방식 (GPU · MLS-MPM)"),
+  el("option", { value: "cpu" }, "예비 (CPU · PBF, 물이 많으면 느려짐)"));
 engine.addEventListener("change", () => update({ fluidEngine: engine.value as Settings["fluidEngine"] }));
 refreshers.push(() => (engine.value = settings.fluidEngine));
 

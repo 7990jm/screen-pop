@@ -16,6 +16,26 @@ export function armSelfTest(world: World, width: number, floor: number) {
     say(`shot ${name}: ${path}`);
   };
 
+  // Filming: frames of a scene saved one after another as it plays, to be
+  // joined into a video afterwards (`npm run film`). Each frame is taken
+  // off the canvases, since the app may not capture the screen itself.
+  let filming: { name: string; frame: number } | null = null;
+  const film = (name: string) => {
+    const mine = (filming = { name, frame: 0 });
+    void (async () => {
+      while (filming === mine) {
+        const bytes = await world.capture(900);
+        if (filming !== mine) break;
+        await invoke<string>("save_shot", { name: `film-${name}-${String(++mine.frame).padStart(4, "0")}`, bytes: Array.from(bytes) }).catch(() => "");
+        await wait(40);
+      }
+      say(`film ${name}: ${mine.frame} frames`);
+    })();
+  };
+  const cut = () => {
+    filming = null;
+  };
+
   void listen("selftest", async () => {
     say(`engine: ${world.engine}`);
     {
@@ -95,6 +115,7 @@ export function armSelfTest(world: World, width: number, floor: number) {
     if (can && held) {
       world.grab(held, can.x, can.y + 60);
       // Lift it, and take the picture while it is in full flow.
+      film("pour");
       let taken = false;
       for (let i = 1; i <= 150; i++) {
         world.drag(can.x, can.y + 60 - Math.min(i, 40) * 12);
@@ -103,8 +124,13 @@ export function armSelfTest(world: World, width: number, floor: number) {
           taken = true;
           await shot("06-pour");
         }
+        // Two more a moment apart, to see whether the stream holds together.
+        if (i === 60) await shot("06b-pour");
+        if (i === 75) await shot("06c-pour");
       }
-      await wait(4500);
+      await wait(1500);
+      cut();
+      await wait(3000);
       world.release();
       await wait(2500);
     }
@@ -148,12 +174,14 @@ export function armSelfTest(world: World, width: number, floor: number) {
     for (let i = 0; i < 5; i++) world.spawn(width * (0.66 + i * 0.05), floor - 300, 0, 0, 0.95);
     await wait(2500);
     say(`on ledge: ${world.heights().filter((y) => y < floor - 400).length} of 6 cans`);
+    film("burst-and-flood");
     // Burst the five swollen ones to flood the floor.
     for (let i = 0; i < 5; i++) world.openAt(width * (0.66 + i * 0.05), floor - CAN_H / 2);
     await wait(700);
     await shot("08-chain-burst");
     await wait(7000);
     await shot("09-flooded-with-ledge");
+    cut();
     say(`flooded: cans=${world.count} liquid=${world.liquid.particles} base=${world.liquid.base.toFixed(1)} load=${world.liquid.load.toFixed(2)}`);
     say(`cans hanging in mid-air: ${world.heights().filter((y) => y > floor - 380 && y < floor - 190).length} (expected 0)`);
     world.setGravity(2600, 4500);
@@ -196,6 +224,78 @@ export function armSelfTest(world: World, width: number, floor: number) {
     await wait(3000);
     counting = false;
     say(`frame rate flooded (${world.engine}): ${(frames / 3).toFixed(0)} fps with ${world.count} cans, liquid=${world.liquid.particles}`);
+
+    // Does the pool come to rest? Left alone for a while, its surface
+    // should stop moving: compare the depth of every column a few times.
+    const stillness = async (label: string) => {
+      let last = world.surfaceDepths();
+      if (!last) return;
+      let moved = 0;
+      let samples = 0;
+      let fastest = 0;
+      let which = "";
+      let airborne = 0;
+      for (let k = 0; k < 10; k++) {
+        await wait(250);
+        const m = world.motion();
+        if (m.fastest > fastest) which = m.which;
+        fastest = Math.max(fastest, m.fastest);
+        airborne = Math.max(airborne, m.airborne);
+        const now = world.surfaceDepths()!;
+        for (let c = 0; c < now.length; c++) moved += Math.abs(now[c] - last[c]);
+        samples += now.length;
+        last = now;
+      }
+      const depth = last.reduce((sum, d) => sum + d, 0) / last.length;
+      say(`pool at rest ${label} (${world.engine}): surface moves ${(moved / samples).toFixed(2)} px per quarter second, mean depth ${depth.toFixed(0)} px, fastest can ${fastest.toFixed(0)} px/s, droplets in the air ${airborne} [${which}]`);
+    };
+    await wait(6000);
+    await stillness("with cans afloat");
+    await shot("09b-pool-at-rest");
+    world.removeCans();
+    await wait(5000);
+    await stillness("with no cans");
+    await shot("09c-pool-alone");
+
+    // Turn the screen right over, a couple of degrees at a time as the
+    // sensor would report it, and see that the liquid goes with it.
+    const upright = world.liquid.particles;
+    film("turn-right-over");
+    for (let deg = 2; deg <= 180; deg += 2) {
+      const t = (deg * Math.PI) / 180;
+      world.setGravity(Math.sin(t) * 5200, Math.cos(t) * 5200);
+      await wait(33);
+      if (deg === 44) await shot("11a-turned-45");
+      if (deg === 90) await shot("11b-turned-90");
+      if (deg === 134) await shot("11c-turned-135");
+    }
+    await wait(1500);
+    await shot("11d-turned-180");
+    say(`turned right over (${world.engine}): liquid ${upright} before, ${world.liquid.particles} after`);
+    for (let deg = 180; deg >= 0; deg -= 4) {
+      const t = (deg * Math.PI) / 180;
+      world.setGravity(Math.sin(t) * 5200, Math.cos(t) * 5200);
+      await wait(33);
+    }
+    await wait(2500);
+    cut();
+    await stillness("after turning over and back");
+    // And flipped over all at once, as when the laptop is turned quickly:
+    // the liquid should come away and pour, not creep round the edge.
+    film("flip-at-once");
+    await wait(300);
+    world.setGravity(0, -5200);
+    let most = 0;
+    for (let k = 0; k < 30; k++) {
+      await wait(50);
+      most = Math.max(most, world.motion().airborne);
+    }
+    say(`flipped at once (${world.engine}): most droplets in the air ${most}`);
+    await shot("12-flipped-at-once");
+    world.setGravity(0, 5200);
+    await wait(2500);
+    cut();
+    await shot("11e-back-upright");
 
     // Drag the stopper out of the drain, then back in.
     const box = stopper.getBoundingClientRect();

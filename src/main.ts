@@ -9,6 +9,8 @@ import { settings, update, watch, type SlapLevel } from "./settings/schema";
 import { bump, readStats } from "./settings/stats";
 import { ledgesFrom, type Win } from "./world/windowEdges";
 import { MpmFluid } from "./gpu/MpmFluid";
+import type { LiquidEngine } from "./gpu/MpmFluid";
+import { PoolFluid } from "./gpu/PoolFluid";
 import { BRANDS } from "./render/CanMesh";
 import { World, type Rect } from "./world/World";
 
@@ -82,16 +84,20 @@ async function boot() {
   // The liquid engine is chosen once, at start-up; changing it in the
   // settings restarts the overlay.
   const wanted = (await invoke<string | null>("engine_override")) ?? settings.fluidEngine;
-  if (wanted === "gpu") {
+  if (wanted !== "cpu") {
     const palette = BRANDS.flatMap((b) => [((b.drink >> 16) & 255) / 255, ((b.drink >> 8) & 255) / 255, (b.drink & 255) / 255]);
-    const gpu = await MpmFluid.create(layout.width, layout.floor, palette).catch(() => null);
-    if (gpu) {
-      canvas.after(gpu.canvas);
-      world.useGpu(gpu);
-      addEventListener("resize", () => gpu.resize());
+    // "pool": height-field water with droplets (the default). "flip" and
+    // "gpu" are the particle solvers, which need WebGPU.
+    const engine: LiquidEngine | null = wanted === "flip" || wanted === "gpu"
+      ? await MpmFluid.create(layout.width, layout.floor, palette, wanted === "flip" ? "flip" : "mpm").catch(() => null)
+      : await PoolFluid.create(layout.width, layout.floor, palette);
+    if (engine) {
+      canvas.after(engine.canvas);
+      world.useGpu(engine);
+      addEventListener("resize", () => engine.resize());
     }
   }
-  void invoke("diag", { msg: `liquid engine: ${world.engine}${wanted === "gpu" && world.engine !== "gpu" ? " (GPU not available here)" : ""}` });
+  void invoke("diag", { msg: `liquid engine: ${world.engine}${wanted !== "cpu" && world.engine === "cpu" ? " (GPU not available here)" : ""}` });
   let engineAtStart = settings.fluidEngine;
   world.extraRegions = () => [...hudRect(), ...rectOf(guide), ...rectOf(stopper)];
   attachPointer(canvas, world);

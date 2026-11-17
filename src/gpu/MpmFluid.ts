@@ -3,6 +3,14 @@
 // alternative to the CPU solver in physics/Fluid.ts; the user picks one in
 // the settings and can compare them.
 import { compute, draw, MAX_BOXES, MAX_LEDGES, UNIFORM_FLOATS } from "./shaders";
+import { flipCompute, PRESSURE_SWEEPS } from "./flipShaders";
+
+/** Which solver moves the liquid: "flip" treats it as incompressible (water);
+ *  "mpm" is the earlier MLS-MPM solver, kept for comparison. */
+export type GpuSolver = "flip" | "mpm";
+/** FLIP: steps per frame, and the share of FLIP (against PIC) in each. */
+const FLIP_STEPS = 3;
+const FLIP_RATIO = 0.95;
 
 /** Size of a grid cell in screen pixels. */
 const CELL = 5;
@@ -29,21 +37,47 @@ const FIZZ_FADE = 9;
 /** Frames between reading the pool depth back for buoyancy. */
 const MEASURE_EVERY = 4;
 
-export type GpuBox = { x: number; y: number; cos: number; sin: number; hw: number; hh: number };
+/** What the rest of the app needs from a liquid engine that runs outside
+ *  the physics worker. */
+export interface LiquidEngine {
+  readonly solver: "flip" | "mpm" | "pool";
+  /** Liquid (px²) one emitted particle stands for. */
+  readonly particleArea: number;
+  readonly canvas: HTMLCanvasElement;
+  readonly columnWidth: number;
+  depths: Float32Array;
+  active: boolean;
+  /** Whether it still needs frames; engines without it always do. */
+  busy?: boolean;
+  readonly count: number;
+  emit(data: Float32Array | number[]): void;
+  setGravity(x: number, y: number): void;
+  impulse(vx: number, vy: number): void;
+  setDrain(open: boolean, x: number): void;
+  remove(share: number): void;
+  clear(): void;
+  setObstacles(boxes: GpuBox[], ledges: GpuLedge[]): void;
+  frame(dt: number): void;
+  render(): void;
+  resize(): void;
+}
+
+export type GpuBox = { x: number; y: number; cos: number; sin: number; hw: number; hh: number; /** Velocity, px/s (y down). */ vx?: number; vy?: number };
 export type GpuLedge = { x1: number; x2: number; y: number };
 
 export class MpmFluid {
   /** Create the engine, or return null if WebGPU is not usable here. */
-  static async create(width: number, floor: number, palette: number[]): Promise<MpmFluid | null> {
+  static async create(width: number, floor: number, palette: number[], solver: GpuSolver = "flip"): Promise<MpmFluid | null> {
     const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
     const adapter = await gpu?.requestAdapter();
     const device = await adapter?.requestDevice();
     if (!gpu || !device) return null;
     // Shader and pipeline mistakes arrive here rather than as exceptions.
     device.addEventListener("uncapturederror", (e) => console.error(`WebGPU: ${(e as GPUUncapturedErrorEvent).error.message}`));
-    return new MpmFluid(device, gpu.getPreferredCanvasFormat(), width, floor, palette);
+    return new MpmFluid(device, gpu.getPreferredCanvasFormat(), width, floor, palette, solver);
   }
 
+  readonly particleArea = GPU_PARTICLE_AREA;
   readonly canvas = document.createElement("canvas");
   /** Depth of the pool (px) in each grid column, read back now and then. */
   depths = new Float32Array(0);
@@ -62,7 +96,7 @@ export class MpmFluid {
   private readonly depthRead: GPUBuffer;
   private readonly viewBuffer: GPUBuffer;
   private readonly computeGroup: GPUBindGroup;
-  private readonly passes: Record<"clearGrid" | "scatter" | "pressure" | "updateGrid" | "gather" | "measure", GPUComputePipeline>;
+  private readonly passes: Record<string, GPUComputePipeline>;
   private readonly blobPipeline: GPURenderPipeline;
   private readonly screenPipeline: GPURenderPipeline;
   private readonly drawLayout: GPUBindGroupLayout;
@@ -91,6 +125,7 @@ export class MpmFluid {
     width: number,
     floor: number,
     private readonly palette: number[],
+    readonly solver: GpuSolver,
   ) {
     this.gridW = Math.ceil(width / CELL);
     this.floorRow = Math.round(floor / CELL) + HEADROOM;
@@ -111,24 +146,29 @@ export class MpmFluid {
     this.depthRead = device.createBuffer({ size: this.gridW * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     this.viewBuffer = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
+    // The FLIP solver keeps three more grids: particle counts, pressure
+    // (two values a cell) and each cell's kind and divergence.
+    const extra = solver === "flip"
+      ? [device.createBuffer({ size: cells * 4, usage: storage }), device.createBuffer({ size: cells * 8, usage: storage }), device.createBuffer({ size: cells * 8, usage: storage })]
+      : [];
+    const buffers = [this.uniformBuffer, this.particles, grid, gridVelocity, this.depthBuffer, ...extra];
     const computeLayout = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
-        ...[1, 2, 3, 4].map((binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" as const } })),
-      ],
+      entries: buffers.map((_, binding) => ({
+        binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: binding === 0 ? ("uniform" as const) : ("storage" as const) },
+      })),
     });
     this.computeGroup = device.createBindGroup({
       layout: computeLayout,
-      entries: [this.uniformBuffer, this.particles, grid, gridVelocity, this.depthBuffer].map((buffer, binding) => ({ binding, resource: { buffer } })),
+      entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })),
     });
-    const computeModule = device.createShaderModule({ code: compute });
+    const computeModule = device.createShaderModule({ code: solver === "flip" ? flipCompute : compute });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [computeLayout] });
     const pass = (entryPoint: string) =>
       device.createComputePipeline({ layout: pipelineLayout, compute: { module: computeModule, entryPoint } });
-    this.passes = {
-      clearGrid: pass("clearGrid"), scatter: pass("scatter"), pressure: pass("pressure"),
-      updateGrid: pass("updateGrid"), gather: pass("gather"), measure: pass("measure"),
-    };
+    const names = solver === "flip"
+      ? ["clearGrid", "scatter", "velocities", "boundary", "divergence", "pressureA", "pressureB", "project", "gather", "measure"]
+      : ["clearGrid", "scatter", "pressure", "updateGrid", "gather", "measure"];
+    this.passes = Object.fromEntries(names.map((name) => [name, pass(name)]));
 
     this.drawLayout = device.createBindGroupLayout({
       entries: [
@@ -206,7 +246,9 @@ export class MpmFluid {
     const now = performance.now() / 1000;
     this.fizz *= Math.exp(-Math.min(0.1, now - this.fizzAt) / FIZZ_FADE);
     this.fizzAt = now;
-    this.device.queue.writeBuffer(this.viewBuffer, 0, new Float32Array([innerWidth, innerHeight, CELL, BLOB_RADIUS, HEADROOM, now % 1000, this.fizz, 0]));
+    // Speeds are in cells a second for FLIP and cells a solver unit for MPM.
+    const stretch = this.solver === "flip" ? 0.1 / UNITS_PER_SECOND : 0.1;
+    this.device.queue.writeBuffer(this.viewBuffer, 0, new Float32Array([innerWidth, innerHeight, CELL, BLOB_RADIUS, HEADROOM, now % 1000, this.fizz, stretch]));
   }
 
   /** Add liquid: x, y, vx, vy (pixels, pixels per second) and a colour
@@ -215,7 +257,7 @@ export class MpmFluid {
     const n = Math.floor(data.length / 5);
     if (n === 0) return;
     const out = new Float32Array(n * PARTICLE_FLOATS);
-    const speed = 1 / (CELL * UNITS_PER_SECOND);
+    const speed = this.speedScale;
     for (let i = 0; i < n; i++) {
       const o = i * PARTICLE_FLOATS;
       const c = data[i * 5 + 4] * 3;
@@ -240,6 +282,11 @@ export class MpmFluid {
     this.active = true;
     // Freshly poured drink fizzes.
     this.fizz = 1;
+  }
+
+  /** Pixels a second to the solver's own unit of speed. */
+  private get speedScale() {
+    return this.solver === "flip" ? 1 / CELL : 1 / (CELL * UNITS_PER_SECOND);
   }
 
   setGravity(x: number, y: number) {
@@ -276,10 +323,11 @@ export class MpmFluid {
     return this.used;
   }
 
-  private writeUniforms(steps: number) {
+  private writeUniforms(steps: number, dt = 0) {
     const u = this.uniforms;
-    const accel = 0.3 / GRAVITY_PX;
-    const speed = 1 / (CELL * UNITS_PER_SECOND);
+    const flip = this.solver === "flip";
+    const accel = flip ? 1 / CELL : 0.3 / GRAVITY_PX;
+    const speed = this.speedScale;
     u.set([this.gridW, this.gridH, this.used, this.floorRow], 0);
     u.set([this.gravity.x * accel, this.gravity.y * accel, (this.kick.x * speed) / steps, (this.kick.y * speed) / steps], 4);
     // Removing a share over several steps: each step takes its part.
@@ -287,11 +335,15 @@ export class MpmFluid {
     u.set([this.drain.x / CELL, this.floorRow - 0.5, this.drain.open ? 1 : 0, perStep], 8);
     const boxes = this.boxes.slice(0, MAX_BOXES);
     const ledges = this.ledges.slice(0, MAX_LEDGES);
-    u.set([Math.random() * 1e6, boxes.length, ledges.length, 0], 12);
+    u.set([Math.random() * 1e6, boxes.length, ledges.length, dt], 12);
+    // Tipped far over, the top of the screen itself holds the liquid in;
+    // otherwise the lid is the top of the grid, well above the screen.
+    const tipped = this.gravity.y / (Math.hypot(this.gravity.x, this.gravity.y) || 1) < 0.5;
+    u.set([tipped ? HEADROOM : 1, FLIP_RATIO, 0, 0], 16);
     boxes.forEach((b, i) => {
-      u.set([b.x / CELL, b.y / CELL + HEADROOM, b.cos, b.sin, b.hw / CELL, b.hh / CELL, 0, 0], 16 + i * 8);
+      u.set([b.x / CELL, b.y / CELL + HEADROOM, b.cos, b.sin, b.hw / CELL, b.hh / CELL, 0, 0], 20 + i * 8);
     });
-    ledges.forEach((l, i) => u.set([l.x1 / CELL, l.x2 / CELL, l.y / CELL + HEADROOM, 0], 16 + MAX_BOXES * 8 + i * 4));
+    ledges.forEach((l, i) => u.set([l.x1 / CELL, l.x2 / CELL, l.y / CELL + HEADROOM, 0], 20 + MAX_BOXES * 8 + i * 4));
     this.device.queue.writeBuffer(this.uniformBuffer, 0, u);
     this.kick = { x: 0, y: 0 };
     this.killShare = 0;
@@ -300,30 +352,50 @@ export class MpmFluid {
   /** Advance the liquid by `dt` seconds of real time and draw it. */
   frame(dt: number) {
     if (!this.active) return;
-    this.debt += dt * UNITS_PER_SECOND;
-    const steps = Math.min(MAX_STEPS_PER_FRAME, Math.floor(this.debt / STEP_UNITS));
+    let steps: number;
+    if (this.solver === "flip") {
+      // A fixed few steps a frame; a slow frame is not caught up on.
+      steps = FLIP_STEPS;
+      this.writeUniforms(steps, Math.min(dt, 1 / 30) / steps);
+    } else {
+      this.debt += dt * UNITS_PER_SECOND;
+      steps = Math.min(MAX_STEPS_PER_FRAME, Math.floor(this.debt / STEP_UNITS));
+      if (steps > 0) {
+        this.debt -= steps * STEP_UNITS;
+        if (this.debt > STEP_UNITS * MAX_STEPS_PER_FRAME) this.debt = 0;
+        this.writeUniforms(steps);
+      }
+    }
     if (steps > 0) {
-      this.debt -= steps * STEP_UNITS;
-      if (this.debt > STEP_UNITS * MAX_STEPS_PER_FRAME) this.debt = 0;
-      this.writeUniforms(steps);
       const encoder = this.device.createCommandEncoder();
       const pass = encoder.beginComputePass();
       pass.setBindGroup(0, this.computeGroup);
       const perParticle = Math.ceil(this.used / 64);
       const perCell = Math.ceil((this.gridW * this.gridH) / 64);
-      const run = (pipeline: GPUComputePipeline, groups: number) => {
-        pass.setPipeline(pipeline);
+      const run = (name: string, groups: number) => {
+        pass.setPipeline(this.passes[name]);
         pass.dispatchWorkgroups(groups);
       };
       for (let s = 0; s < steps; s++) {
-        run(this.passes.clearGrid, perCell);
-        run(this.passes.scatter, perParticle);
-        run(this.passes.pressure, perParticle);
-        run(this.passes.updateGrid, perCell);
-        run(this.passes.gather, perParticle);
+        run("clearGrid", perCell);
+        run("scatter", perParticle);
+        if (this.solver === "flip") {
+          run("velocities", perCell);
+          run("boundary", perCell);
+          run("divergence", perCell);
+          for (let k = 0; k < PRESSURE_SWEEPS; k++) {
+            run("pressureA", perCell);
+            run("pressureB", perCell);
+          }
+          run("project", perCell);
+        } else {
+          run("pressure", perParticle);
+          run("updateGrid", perCell);
+        }
+        run("gather", perParticle);
       }
       const measuring = !this.reading && ++this.frames % MEASURE_EVERY === 0;
-      if (measuring) run(this.passes.measure, Math.ceil(this.gridW / 64));
+      if (measuring) run("measure", Math.ceil(this.gridW / 64));
       pass.end();
       if (measuring) encoder.copyBufferToBuffer(this.depthBuffer, 0, this.depthRead, 0, this.gridW * 4);
       this.device.queue.submit([encoder.finish()]);

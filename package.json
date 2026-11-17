@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "tauri": "tauri",
-    "dist": "tauri build && hdiutil create -volname \"Screen Pop\" -srcfolder \"src-tauri/target/release/bundle/macos/Screen Pop.app\" -ov -format UDZO \"src-tauri/target/release/bundle/Screen Pop.dmg\""
+    "dist": "tauri build && hdiutil create -volname \"Screen Pop\" -srcfolder \"src-tauri/target/release/bundle/macos/Screen Pop.app\" -ov -format UDZO \"src-tauri/target/release/bundle/Screen Pop.dmg\"",
+    "film": "node scripts/film.mjs"
   },
   "dependencies": {
     "@dimforge/rapier2d-compat": "^0.21.0",

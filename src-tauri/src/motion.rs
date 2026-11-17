@@ -17,7 +17,9 @@ pub fn start(app: AppHandle) {
 
     /// The sensor reports near 800 Hz; half that still catches a slap's onset.
     const KEEP_ONE_IN: u32 = 2;
-    const GRAVITY_INTERVAL: f64 = 1.0 / 30.0;
+    const GRAVITY_INTERVAL: f64 = 1.0 / 60.0;
+    /// Time constant (s) of the gravity estimate sent for tilting.
+    const TILT_TAU: f64 = 0.08;
 
     #[derive(Clone, Serialize)]
     struct Slap {
@@ -36,6 +38,8 @@ pub fn start(app: AppHandle) {
         let mut detector = Detector::new(Config::default());
         let mut skipped = 0;
         let mut last_gravity = f64::NEG_INFINITY;
+        let mut last_sample = 0.0f64;
+        let mut tilt = [0.0f32, 0.0, -1.0];
         let emitter = app.clone();
         let result = spu::run(move |a| {
             skipped += 1;
@@ -47,9 +51,19 @@ pub fn start(app: AppHandle) {
             if let Some(peak) = detector.push(t, a).slap {
                 let _ = emitter.emit("slap", Slap { a: peak });
             }
+            // Which way is down, for tilting the liquid. The detector's own
+            // estimate is deliberately slow (it is what a slap is measured
+            // against); turning the laptop over quickly has to show up as
+            // quick, so a faster one is kept here.
+            let step = (t - last_sample).clamp(0.0, 0.1);
+            last_sample = t;
+            let blend = (step / TILT_TAU).min(1.0) as f32;
+            for k in 0..3 {
+                tilt[k] += (a[k] - tilt[k]) * blend;
+            }
             if t - last_gravity >= GRAVITY_INTERVAL {
                 last_gravity = t;
-                let [x, y, z] = detector.gravity();
+                let [x, y, z] = tilt;
                 let _ = emitter.emit("gravity", Gravity { x, y, z });
             }
         });

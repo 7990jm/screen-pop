@@ -10,7 +10,7 @@ import { Renderer } from "../render/Renderer";
 import { buzz, HAPTIC_ALIGNMENT, HAPTIC_GENERIC, HAPTIC_LEVEL_CHANGE } from "../input/haptics";
 import { settings } from "../settings/schema";
 import { bump } from "../settings/stats";
-import { GPU_PARTICLE_AREA, type GpuLedge, type MpmFluid } from "../gpu/MpmFluid";
+import type { GpuLedge, LiquidEngine } from "../gpu/MpmFluid";
 import { Can, CHAIN_FROM, CRUSH_STEPS, SHAKE_THRESHOLD } from "./Can";
 
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -93,7 +93,7 @@ export class World {
   private drops: number[] = [];
   /** The GPU liquid engine, when the user has chosen it. The CPU solver in
    *  the worker then gets no liquid and only floats the cans. */
-  private gpu: MpmFluid | null = null;
+  private gpu: LiquidEngine | null = null;
   private gpuLedges: GpuLedge[] = [];
   private gpuFrames = 0;
   /** Liquid one particle stands for (px²) in whichever engine is running. */
@@ -165,14 +165,14 @@ export class World {
   }
 
   /** Hand the liquid over to the GPU engine. Call before any is poured. */
-  useGpu(gpu: MpmFluid) {
+  useGpu(gpu: LiquidEngine) {
     this.gpu = gpu;
-    this.particleArea = GPU_PARTICLE_AREA;
+    this.particleArea = gpu.particleArea;
   }
 
   /** Which liquid engine is running. */
   get engine() {
-    return this.gpu ? "gpu" : "cpu";
+    return this.gpu ? (this.gpu.solver === "mpm" ? "gpu" : this.gpu.solver) : "cpu";
   }
 
   /** Point gravity somewhere other than straight down (px/s², y down). */
@@ -336,6 +336,33 @@ export class World {
   /** Screen y of every can. */
   heights() {
     return Array.from({ length: this.count }, (_, i) => this.state[i * STRIDE + S_Y]);
+  }
+
+  /** Fastest can right now (px/s) and droplets in the air (self-test). */
+  motion() {
+    let fastest = 0;
+    let which = "";
+    for (let i = 0, n = this.count; i < n; i++) {
+      const o = i * STRIDE;
+      const speed = Math.hypot(this.state[o + S_VX], this.state[o + S_VY]);
+      if (speed <= fastest) continue;
+      fastest = speed;
+      const entry = this.cans.get(this.state[o + S_ID]);
+      which = `${entry?.can.state} fill=${entry?.can.fill.toFixed(2)} at ${this.state[o + S_X].toFixed(0)},${this.state[o + S_Y].toFixed(0)} v=${this.state[o + S_VX].toFixed(0)},${this.state[o + S_VY].toFixed(0)} jet=${entry?.jet ? "yes" : "no"} tossed=${entry?.tossed}`;
+    }
+    return { fastest, which, airborne: (this.gpu as { airborne?: number } | null)?.airborne ?? 0 };
+  }
+
+  /** Fade every can away, leaving the liquid (self-test). */
+  removeCans() {
+    for (const entry of this.cans.values()) entry.fading = true;
+    this.dirty = true;
+  }
+
+  /** Depth of the pool in each column (px), for the self-test; null on the
+   *  CPU engine. */
+  surfaceDepths() {
+    return this.gpu ? this.gpu.depths.slice() : null;
   }
 
   /** Whether any liquid is on screen. */
@@ -577,7 +604,7 @@ export class World {
 
   /** Give the GPU engine this frame's liquid and obstacles, advance it, and
    *  pass the pool depth it measured on to the physics for buoyancy. */
-  private stepGpu(gpu: MpmFluid, dt: number) {
+  private stepGpu(gpu: LiquidEngine, dt: number) {
     if (this.drops.length) gpu.emit(this.drops);
     const boxes = [];
     for (let i = 0, n = this.count; i < n; i++) {
@@ -586,11 +613,17 @@ export class World {
       if (!entry) continue;
       const a = this.state[o + S_ANGLE];
       const stands = 1 - entry.can.crushed * (1 - CRUSH_STYLES[entry.style % CRUSH_STYLES.length].height);
-      boxes.push({ x: this.state[o + S_X], y: this.state[o + S_Y], cos: Math.cos(a), sin: Math.sin(a), hw: CAN_W / 2, hh: (CAN_H * stands) / 2 });
+      // A crumpled can is drawn a good deal smaller than the box it is
+      // simulated as; the liquid is kept out of a correspondingly smaller
+      // box, or a ring of empty space shows round the can.
+      const slim = 1 - 0.3 * entry.can.crushed;
+      boxes.push({ x: this.state[o + S_X], y: this.state[o + S_Y], cos: Math.cos(a), sin: Math.sin(a), hw: (CAN_W / 2) * slim, hh: ((CAN_H * stands) / 2) * slim, vx: this.state[o + S_VX], vy: this.state[o + S_VY] });
     }
     gpu.setObstacles(boxes, this.gpuLedges);
     gpu.frame(dt);
-    if (++this.gpuFrames % 6 === 0) this.send({ type: "levels", depths: gpu.depths.slice(), column: gpu.columnWidth });
+    // (The pool engine has its levels to hand every frame; the GPU ones
+    // read theirs back now and then.)
+    if (++this.gpuFrames % (gpu.solver === "pool" ? 1 : 6) === 0) this.send({ type: "levels", depths: gpu.depths.slice(), column: gpu.columnWidth });
   }
 
   /** Ask for a redraw and a hit-region refresh on the next frame. */
@@ -713,7 +746,7 @@ export class World {
     this.renderer.draw();
     // Moving cans and CPU liquid bump the frame counter by themselves; the
     // GPU liquid has to be kept going from here.
-    this.dirty = lively || this.held !== null || (this.gpu?.active ?? false) || this.renderer.liquid.fizzing;
+    this.dirty = lively || this.held !== null || (this.gpu ? (this.gpu.busy ?? this.gpu.active) : false) || this.renderer.liquid.fizzing;
 
     // Hit regions lag the picture by at most two frames; the native side pads them.
     if (now - this.regionsSent > 30) {

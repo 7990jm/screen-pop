@@ -13,8 +13,8 @@
 
 export const MAX_BOXES = 64;
 export const MAX_LEDGES = 32;
-/** Floats in the uniform block: four vec4 of scalars, then the arrays. */
-export const UNIFORM_FLOATS = (4 + MAX_BOXES * 2 + MAX_LEDGES) * 4;
+/** Floats in the uniform block: five vec4 of scalars, then the arrays. */
+export const UNIFORM_FLOATS = (5 + MAX_BOXES * 2 + MAX_LEDGES) * 4;
 
 const common = /* wgsl */ `
 struct Particle {
@@ -36,6 +36,8 @@ struct Uniforms {
   d: vec4f,
   // random seed, box count, ledge count, unused
   e: vec4f,
+  // used only by the FLIP solver
+  h: vec4f,
   // per box: (centre x, centre y, cos, sin), (half width, half height, 0, 0)
   boxes: array<vec4f, ${64 * 2}>,
   // per ledge: (x1, x2, y, 0)
@@ -260,7 +262,8 @@ struct Particle { pos: vec2f, vel: vec2f, c: vec4f, color: vec3f, mass: f32 }
 struct View {
   // screen size in pixels, cell size in pixels, blob radius in pixels
   a: vec4f,
-  // grid rows above the top of the screen, time (s), fizz (0 to 1)
+  // grid rows above the top of the screen, time (s), fizz (0 to 1), how
+  // much a drop is stretched per unit of its speed
   b: vec4f,
 }
 @group(0) @binding(0) var<uniform> V: View;
@@ -278,11 +281,11 @@ fn blobVertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) i: u3
   // Fast liquid is drawn stretched along its motion, so a falling stream
   // joins up into one ribbon instead of breaking into separate beads.
   let speed = length(p.vel);
-  let along = select(vec2f(0.0, 1.0), p.vel / max(speed, 1e-4), speed > 0.3);
+  let along = select(vec2f(0.0, 1.0), p.vel / max(speed, 1e-4), speed * V.b.w > 0.03);
   let across = vec2f(-along.y, along.x);
   // Only a little, and narrowed as it lengthens so the drop keeps its
   // size: stretched freely, a flying drop became a leaf many times too big.
-  let stretch = 1.0 + min(0.7, speed * 0.1);
+  let stretch = 1.0 + min(0.7, speed * V.b.w);
   let px = centre + (across * quad[corner].x / sqrt(stretch) + along * quad[corner].y * stretch) * V.a.w;
   out.at = vec4f(px.x / V.a.x * 2.0 - 1.0, 1.0 - px.y / V.a.y * 2.0, 0.0, 1.0);
   out.uv = quad[corner];
