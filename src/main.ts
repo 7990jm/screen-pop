@@ -8,6 +8,8 @@ import { DEFAULT_GRAVITY } from "./physics/protocol";
 import { settings, update, watch, type SlapLevel } from "./settings/schema";
 import { bump, readStats } from "./settings/stats";
 import { ledgesFrom, type Win } from "./world/windowEdges";
+import { MpmFluid } from "./gpu/MpmFluid";
+import { BRANDS } from "./render/CanMesh";
 import { World, type Rect } from "./world/World";
 
 /** This overlay's display: where it sits on the desktop, whether it is the
@@ -74,6 +76,21 @@ const rectOf = (el: HTMLElement): Rect[] => {
 async function boot() {
   let layout = await invoke<Layout>("layout");
   const world = new World(canvas, { width: layout.width, floor: layout.floor });
+
+  // The liquid engine is chosen once, at start-up; changing it in the
+  // settings restarts the overlay.
+  const wanted = (await invoke<string | null>("engine_override")) ?? settings.fluidEngine;
+  if (wanted === "gpu") {
+    const palette = BRANDS.flatMap((b) => [((b.drink >> 16) & 255) / 255, ((b.drink >> 8) & 255) / 255, (b.drink & 255) / 255]);
+    const gpu = await MpmFluid.create(layout.width, layout.floor, palette).catch(() => null);
+    if (gpu) {
+      canvas.after(gpu.canvas);
+      world.useGpu(gpu);
+      addEventListener("resize", () => gpu.resize());
+    }
+  }
+  void invoke("diag", { msg: `liquid engine: ${world.engine}${wanted === "gpu" && world.engine !== "gpu" ? " (GPU not available here)" : ""}` });
+  let engineAtStart = settings.fluidEngine;
   world.extraRegions = () => [...hudRect(), ...rectOf(guide), ...rectOf(stopper)];
   attachPointer(canvas, world);
   startHud(hud, () => world.invalidate());
@@ -325,6 +342,11 @@ async function boot() {
 
   // --- preferences ----------------------------------------------------------
   watch(() => {
+    if (settings.fluidEngine !== engineAtStart) {
+      engineAtStart = settings.fluidEngine;
+      location.reload();
+      return;
+    }
     void invoke("set_shake_summon", { enabled: settings.shakeSummon });
     applyGravity();
     applyLedges();

@@ -64,7 +64,7 @@ export class Renderer {
 
   /** Draw the scene and return it as a JPEG over a neutral backdrop, at most
    *  `maxWidth` pixels wide. For the self-test's pictures. */
-  async capture(maxWidth = 1500): Promise<Uint8Array> {
+  async capture(maxWidth = 1500, over?: HTMLCanvasElement): Promise<Uint8Array> {
     this.draw();
     // Must be read in the same task as the draw, before the buffer is cleared.
     const source = this.gl.domElement;
@@ -76,6 +76,8 @@ export class Renderer {
     g.fillStyle = "#3a4048";
     g.fillRect(0, 0, copy.width, copy.height);
     g.drawImage(source, 0, 0, copy.width, copy.height);
+    // The GPU liquid lives on a canvas of its own, drawn over the cans.
+    if (over) g.drawImage(over, 0, 0, copy.width, copy.height);
     const blob = await new Promise<Blob | null>((done) => copy.toBlob(done, "image/jpeg", 0.85));
     return blob ? new Uint8Array(await blob.arrayBuffer()) : new Uint8Array(0);
   }

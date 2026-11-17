@@ -128,6 +128,11 @@ const slap = el("select", {},
 slap.addEventListener("change", () => update({ slapLevel: slap.value as Settings["slapLevel"] }));
 refreshers.push(() => (slap.value = settings.slapLevel));
 
+const engine = el("select", {},
+  el("option", { value: "cpu" }, "기본 (CPU · PBF)"), el("option", { value: "gpu" }, "고운 물 (GPU · MLS-MPM)"));
+engine.addEventListener("change", () => update({ fluidEngine: engine.value as Settings["fluidEngine"] }));
+refreshers.push(() => (engine.value = settings.fluidEngine));
+
 const reset = el("button", {}, "기본값으로 되돌리기");
 reset.addEventListener("click", () => {
   update(structuredClone(DEFAULTS));
@@ -167,6 +172,7 @@ app.append(
   slider("maxCans", "최대 캔 수", 20, 400, 10, (v) => `${v}개`, "넘으면 오래된 캔부터 사라집니다"),
 
   el("h2", {}, "음료"),
+  row("유체 엔진", "바꾸면 화면이 비워지고 다시 시작합니다", engine),
   slider("drinkVolume", "캔 하나의 음료 양", 1, 10, 0.5, times, "캔 크기 대비 몇 배가 나오는지"),
   toggle("evaporation", "음료 증발", "시간이 지나면 서서히 사라집니다"),
 

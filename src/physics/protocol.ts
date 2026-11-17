@@ -85,6 +85,9 @@ export type ToSim =
   | { type: "ledges"; ledges: { id: number; x1: number; x2: number; y: number }[] }
   /** Remove this share of the liquid. */
   | { type: "dry"; share: number }
+  /** Pool depth (px) per column of `column` pixels, measured by the GPU
+   *  liquid engine, for floating the cans when that engine is in use. */
+  | { type: "levels"; depths: Float32Array; column: number }
   /** Pull the drain plug out (liquid runs out through a hole in the floor
    *  at `x`) or put it back. */
   | { type: "plug"; open: boolean; x: number }

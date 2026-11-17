@@ -40,6 +40,13 @@ fn save_shot(name: String, bytes: Vec<u8>) -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
+/// Lets a scripted run pick the liquid engine without touching the saved
+/// preferences: SCREENPOP_ENGINE=gpu or cpu.
+#[tauri::command]
+fn engine_override() -> Option<String> {
+    std::env::var("SCREENPOP_ENGINE").ok()
+}
+
 struct Panic(AtomicBool);
 
 /// Hide or show everything at once, for screen sharing and presentations.
@@ -85,6 +92,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             diag,
             save_shot,
+            engine_override,
             overlay::layout,
             clickthrough::set_hit_regions,
             clickthrough::set_drag_lock,

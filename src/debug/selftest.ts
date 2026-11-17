@@ -17,6 +17,7 @@ export function armSelfTest(world: World, width: number, floor: number) {
   };
 
   void listen("selftest", async () => {
+    say(`engine: ${world.engine}`);
     world.ledgesLocked = true;
     world.setLedges([], true);
     // --- looks: a row of cans, one of them swollen, then a pile ---------------

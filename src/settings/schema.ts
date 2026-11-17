@@ -32,6 +32,9 @@ export type Settings = {
   burstPower: number;
   /** Liquid slowly disappears by itself. */
   evaporation: boolean;
+  /** Which liquid solver runs: "cpu" is the Position Based Fluids one,
+   *  "gpu" the MLS-MPM one with far finer liquid (needs WebGPU). */
+  fluidEngine: "cpu" | "gpu";
   /** Oldest cans are cleared away beyond this many. */
   maxCans: number;
   /** Key combination per action, e.g. "Control+Alt+KeyE"; empty for none. */
@@ -52,6 +55,7 @@ export const DEFAULTS: Settings = {
   drinkVolume: 7,
   burstPower: 1,
   evaporation: false,
+  fluidEngine: "cpu",
   maxCans: 200,
   shortcuts: {
     summon: "Control+Alt+KeyE",

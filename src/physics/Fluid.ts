@@ -130,6 +130,9 @@ export class Fluid {
   /** Share of real time the simulation is using, passed through to the readout. */
   load = 0;
   ledges: Ledge[] = [];
+  /** Pool depth per column as measured by another liquid engine. When set,
+   *  it is what `surface` reports instead of this solver's own liquid. */
+  external: { depths: Float32Array; column: number } | null = null;
   /** Where along the floor the drain hole is, or null while it is plugged. */
   drain: number | null = null;
   boxes: Box[] = [];
@@ -210,6 +213,10 @@ export class Fluid {
 
   /** Screen y of the liquid surface at x (the bed where it is dry). */
   surface(x: number) {
+    if (this.external) {
+      const { depths, column } = this.external;
+      return this.floor - (depths[Math.min(depths.length - 1, Math.max(0, Math.floor(x / column)))] ?? 0);
+    }
     const c = Math.min(this.surfaceY.length - 1, Math.max(0, Math.floor(x / COLUMN)));
     return Math.min(this.surfaceY[c], this.bed);
   }

@@ -234,6 +234,11 @@ export class Sim {
       case "ledges":
         this.setLedges(m.ledges);
         break;
+      case "levels":
+        this.fluid.external = { depths: m.depths, column: m.column };
+        // Cans resting in liquid that has moved need to notice.
+        for (const body of this.bodies.values()) body.wakeUp();
+        break;
       case "shape": {
         const body = this.bodies.get(m.id);
         const shape = this.shapes.get(m.id);

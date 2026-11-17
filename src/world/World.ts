@@ -10,13 +10,14 @@ import { Renderer } from "../render/Renderer";
 import { buzz, HAPTIC_ALIGNMENT, HAPTIC_GENERIC, HAPTIC_LEVEL_CHANGE } from "../input/haptics";
 import { settings } from "../settings/schema";
 import { bump } from "../settings/stats";
+import { GPU_PARTICLE_AREA, type GpuLedge, type MpmFluid } from "../gpu/MpmFluid";
 import { Can, CHAIN_FROM, CRUSH_STEPS } from "./Can";
 
 export type Rect = { x: number; y: number; w: number; h: number };
 export type Pick = { id: number; localX: number; localY: number };
 
 /** Liquid particles a can turns into, at the user's chosen drink volume. */
-const dropsPerCan = () => (CAN_W * CAN_H * settings.drinkVolume) / PARTICLE_AREA;
+const dropsPerCan = (area: number) => (CAN_W * CAN_H * settings.drinkVolume) / area;
 /** Drink colours as r, g, b triples by brand. */
 const PALETTE = BRANDS.flatMap((b) => [((b.drink >> 16) & 255) / 255, ((b.drink >> 8) & 255) / 255, (b.drink & 255) / 255]);
 
@@ -80,6 +81,13 @@ export class World {
   private readonly fluidInfo = new Float32Array(alloc(FLUID_INFO * 4));
   /** Liquid emitted this frame, sent to the simulation in one message. */
   private drops: number[] = [];
+  /** The GPU liquid engine, when the user has chosen it. The CPU solver in
+   *  the worker then gets no liquid and only floats the cans. */
+  private gpu: MpmFluid | null = null;
+  private gpuLedges: GpuLedge[] = [];
+  private gpuFrames = 0;
+  /** Liquid one particle stands for (px²) in whichever engine is running. */
+  private particleArea = PARTICLE_AREA;
   private readonly renderer: Renderer;
   private readonly cans = new Map<number, Entry>();
   private nextId = 1;
@@ -138,8 +146,20 @@ export class World {
     this.dirty = true;
   }
 
+  /** Hand the liquid over to the GPU engine. Call before any is poured. */
+  useGpu(gpu: MpmFluid) {
+    this.gpu = gpu;
+    this.particleArea = GPU_PARTICLE_AREA;
+  }
+
+  /** Which liquid engine is running. */
+  get engine() {
+    return this.gpu ? "gpu" : "cpu";
+  }
+
   /** Point gravity somewhere other than straight down (px/s², y down). */
   setGravity(x: number, y: number) {
+    this.gpu?.setGravity(x, y);
     this.send({ type: "gravity", x, y });
   }
 
@@ -202,6 +222,7 @@ export class World {
   /** Shake the whole screen sideways like a tray. */
   shove(vx: number) {
     this.send({ type: "shove", vx });
+    this.gpu?.impulse(vx, 0);
     this.dirty = true;
   }
 
@@ -209,15 +230,25 @@ export class World {
    *  it back. */
   setPlug(open: boolean, x: number) {
     this.send({ type: "plug", open, x });
+    this.gpu?.setDrain(open, x);
   }
 
   /** Remove a share of the liquid only (evaporation). */
   dry(share: number) {
+    this.gpu?.remove(share);
     this.send({ type: "dry", share });
   }
 
   /** How much liquid is being simulated, and the depth of the settled level. */
   get liquid() {
+    if (this.gpu) {
+      // The GPU engine reports depth per column; the funnel is read beside
+      // the middle of the floor, where the drain is.
+      const d = this.gpu.depths;
+      const mid = Math.floor(d.length / 2);
+      const beside = Math.max(d[Math.max(0, mid - 8)] ?? 0, d[Math.min(d.length - 1, mid + 8)] ?? 0);
+      return { particles: this.gpu.count, base: 0, load: this.fluidInfo[5], funnel: beside > 1 ? this.bounds.floor - beside : -1 };
+    }
     return { particles: this.fluidInfo[0], base: this.fluidInfo[1], load: this.fluidInfo[5], funnel: this.fluidInfo[6] };
   }
 
@@ -253,7 +284,8 @@ export class World {
   /** A picture of the scene as it is now (JPEG bytes). */
   capture(maxWidth?: number) {
     this.renderer.liquid.sync(this.fluid, this.fluidInfo, this.bounds.width, this.bounds.floor, this.renderer.screenHeight);
-    return this.renderer.capture(maxWidth);
+    this.gpu?.render();
+    return this.renderer.capture(maxWidth, this.gpu?.canvas);
   }
 
   /** Raise a can's pressure directly. */
@@ -265,7 +297,7 @@ export class World {
 
   /** Liquid particles a full can turns into at the current setting. */
   get dropsPerCan() {
-    return dropsPerCan();
+    return dropsPerCan(this.particleArea);
   }
 
   /** Screen y of every can. */
@@ -275,12 +307,14 @@ export class World {
 
   /** Whether any liquid is on screen. */
   get wet() {
+    if (this.gpu) return this.gpu.active && this.gpu.depths.some((d) => d > 1);
     return this.fluidInfo[0] > 0 || this.fluidInfo[1] > 0.5;
   }
 
   /** Top edges of other apps' windows for cans and liquid to rest on. */
   setLedges(ledges: Extract<ToSim, { type: "ledges" }>["ledges"], force = false) {
     if (this.ledgesLocked && !force) return;
+    this.gpuLedges = ledges;
     this.send({ type: "ledges", ledges });
   }
 
@@ -296,6 +330,7 @@ export class World {
       .filter((e) => !e.fading)
       .sort((a, b) => Number(b.can.crushable) + b.can.crushed - (Number(a.can.crushable) + a.can.crushed));
     for (const entry of order.slice(0, Math.ceil(order.length * share))) entry.fading = true;
+    this.gpu?.remove(share);
     this.send({ type: "dry", share });
     this.dirty = true;
   }
@@ -303,12 +338,14 @@ export class World {
   /** Bounce everything, as when the laptop is hit. */
   jolt(speed: number) {
     this.send({ type: "jolt", speed });
+    this.gpu?.impulse(0, -speed * 0.6);
   }
 
   clear() {
     this.cans.clear();
     this.held = null;
     this.drops = [];
+    this.gpu?.clear();
     this.send({ type: "clear" });
     this.dirty = true;
   }
@@ -442,7 +479,7 @@ export class World {
     const steady = dt > 0;
     // Amounts smaller than one particle are carried over to the next call.
     entry.pourDebt += amount;
-    const perCan = dropsPerCan();
+    const perCan = dropsPerCan(this.particleArea);
     const drops = Math.floor(entry.pourDebt * perCan);
     entry.pourDebt -= drops / perCan;
     for (let n = 0; n < drops; n++) {
@@ -474,6 +511,24 @@ export class World {
       regions.push({ x: this.state[o + S_X] - w / 2, y: this.state[o + S_Y] - h / 2, w, h });
     }
     void invoke("set_hit_regions", { regions });
+  }
+
+  /** Give the GPU engine this frame's liquid and obstacles, advance it, and
+   *  pass the pool depth it measured on to the physics for buoyancy. */
+  private stepGpu(gpu: MpmFluid, dt: number) {
+    if (this.drops.length) gpu.emit(this.drops);
+    const boxes = [];
+    for (let i = 0, n = this.count; i < n; i++) {
+      const o = i * STRIDE;
+      const entry = this.cans.get(this.state[o + S_ID]);
+      if (!entry) continue;
+      const a = this.state[o + S_ANGLE];
+      const stands = 1 - entry.can.crushed * (1 - CRUSH_STYLES[entry.style % CRUSH_STYLES.length].height);
+      boxes.push({ x: this.state[o + S_X], y: this.state[o + S_Y], cos: Math.cos(a), sin: Math.sin(a), hw: CAN_W / 2, hh: (CAN_H * stands) / 2 });
+    }
+    gpu.setObstacles(boxes, this.gpuLedges);
+    gpu.frame(dt);
+    if (++this.gpuFrames % 6 === 0) this.send({ type: "levels", depths: gpu.depths.slice(), column: gpu.columnWidth });
   }
 
   /** Ask for a redraw and a hit-region refresh on the next frame. */
@@ -580,14 +635,17 @@ export class World {
       if (entry && power > 0) this.ignite(id, entry, target, power);
     }
 
-    if (this.drops.length) {
+    if (this.gpu) {
+      this.stepGpu(this.gpu, dt);
+    } else if (this.drops.length) {
       this.send({ type: "drops", data: new Float32Array(this.drops) });
-      this.drops = [];
     }
+    this.drops = [];
     this.renderer.liquid.sync(this.fluid, this.fluidInfo, this.bounds.width, this.bounds.floor, this.renderer.screenHeight);
     this.renderer.draw();
-    // Moving cans and liquid bump the frame counter by themselves.
-    this.dirty = lively || this.held !== null;
+    // Moving cans and CPU liquid bump the frame counter by themselves; the
+    // GPU liquid has to be kept going from here.
+    this.dirty = lively || this.held !== null || (this.gpu?.active ?? false);
 
     // Hit regions lag the picture by at most two frames; the native side pads them.
     if (now - this.regionsSent > 30) {
