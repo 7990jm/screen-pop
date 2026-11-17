@@ -11,6 +11,7 @@ import { buzz, HAPTIC_ALIGNMENT, HAPTIC_GENERIC, HAPTIC_LEVEL_CHANGE } from "../
 import { settings } from "../settings/schema";
 import { bump } from "../settings/stats";
 import type { GpuLedge, LiquidEngine } from "../gpu/MpmFluid";
+import { LF_PARTICLE_AREA } from "../physics/LfSim";
 import { Can, CHAIN_FROM, CRUSH_STEPS, SHAKE_THRESHOLD } from "./Can";
 
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -116,7 +117,12 @@ export class World {
   extraRegions: () => Rect[] = () => [];
 
   /** `particles` is how much liquid is simulated at once (see Fluid). */
-  constructor(canvas: HTMLCanvasElement, private bounds: Bounds, private readonly particles = 5000) {
+  constructor(
+    canvas: HTMLCanvasElement, private bounds: Bounds, private readonly particles = 5000,
+    /** Which engine the worker runs for the cans and the liquid. */
+    private readonly simEngine: "rapier" | "lf" = "rapier",
+  ) {
+    if (simEngine === "lf") this.particleArea = LF_PARTICLE_AREA;
     this.renderer = new Renderer(canvas, MAX_PARTICLES);
     this.sim.onmessage = (e: MessageEvent<FromSim>) => {
       const m = e.data;
@@ -140,7 +146,7 @@ export class World {
     this.send({
       type: "init", shared: SHARED, meta: this.meta.buffer, state: this.state.buffer,
       bounds, gravity: DEFAULT_GRAVITY, fluid: this.fluid.buffer, fluidInfo: this.fluidInfo.buffer,
-      particles: this.particles, palette: PALETTE,
+      particles: simEngine === "lf" ? MAX_PARTICLES : this.particles, palette: PALETTE, engine: simEngine,
     });
     requestAnimationFrame(this.frame);
   }
@@ -172,7 +178,7 @@ export class World {
 
   /** Which liquid engine is running. */
   get engine() {
-    return this.gpu ? (this.gpu.solver === "mpm" ? "gpu" : this.gpu.solver) : "cpu";
+    return this.gpu ? (this.gpu.solver === "mpm" ? "gpu" : this.gpu.solver) : this.simEngine === "lf" ? "lf" : "cpu";
   }
 
   /** Point gravity somewhere other than straight down (px/s², y down). */
@@ -561,7 +567,8 @@ export class World {
     // CPU particles are) it is blown apart in every direction the instant
     // it appears. So there a stream is laid out as a filled ribbon as wide
     // as the can's mouth, and made to leave fast enough to carry the flow.
-    const dense = this.gpu !== null;
+    // (LiquidFun's particles, like the GPU ones, must not be piled on one spot.)
+    const dense = this.gpu !== null || this.simEngine === "lf";
     let ribbon = 0;
     if (dense && steady && drops > 0) {
       const area = drops * this.particleArea;

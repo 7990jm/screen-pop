@@ -1,5 +1,6 @@
 // The whole simulation runs in this one worker so rigid bodies and (later)
 // the fluid step against each other without cross-thread syncing.
+import { LfSim } from "./LfSim";
 import { Sim, STEP } from "./Sim";
 import type { FromSim, ToSim } from "./protocol";
 
@@ -11,7 +12,7 @@ const MAX_CATCH_UP = 0.05;
 const post = (msg: FromSim, transfer: Transferable[] = []) =>
   (self as unknown as { postMessage(m: FromSim, t: Transferable[]): void }).postMessage(msg, transfer);
 
-let sim: Sim;
+let sim: Sim | LfSim;
 let shared = true;
 
 /** Publish, and without shared memory also send the result across. */
@@ -58,17 +59,28 @@ function wake() {
   timer = setInterval(tick, TICK_MS);
 }
 
-const ready = Sim.ready();
+
+let starting: Promise<void> | undefined;
 
 self.onmessage = async (e: MessageEvent<ToSim>) => {
-  await ready;
   const m = e.data;
   if (m.type === "init") {
-    sim = new Sim(m);
+    // Messages queue behind this, so none is handled before the engine is up.
+    starting = (async () => {
+      if (m.engine === "lf") {
+        await LfSim.ready();
+        sim = new LfSim(m);
+      } else {
+        await Sim.ready();
+        sim = new Sim(m);
+      }
+    })();
+    await starting;
     shared = m.shared;
     post({ type: "ready" });
     return;
   }
+  await starting;
   sim.handle(m);
   publish();
   wake();

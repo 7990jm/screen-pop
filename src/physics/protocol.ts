@@ -60,6 +60,9 @@ export type ToSim =
       /** Liquid readout buffers (see Fluid), particle budget, and drink
        *  colours as r, g, b triples by colour index. */
       fluid: ArrayBufferLike; fluidInfo: ArrayBufferLike; particles: number; palette: number[];
+      /** Which engine runs the cans and the liquid: Rapier with our own
+       *  particle liquid (the default), or LiquidFun for both. */
+      engine?: "rapier" | "lf";
     }
   | { type: "bounds"; bounds: Bounds }
   | { type: "spawn"; id: number; x: number; y: number; vx: number; vy: number; angle: number; spin: number; mass: number }

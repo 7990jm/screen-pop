@@ -79,12 +79,15 @@ const rectOf = (el: HTMLElement): Rect[] => {
 
 async function boot() {
   let layout = await invoke<Layout>("layout");
-  const world = new World(canvas, { width: layout.width, floor: layout.floor });
+  // The liquid engine is chosen once, at start-up; changing it in the
+  // settings restarts the overlay. "lf" is LiquidFun, which runs the cans
+  // as well as the liquid; the others keep Rapier for the cans.
+  const wanted = (await invoke<string | null>("engine_override")) ?? settings.fluidEngine;
+  const world = new World(canvas, { width: layout.width, floor: layout.floor }, undefined, wanted === "lf" ? "lf" : "rapier");
 
   // The liquid engine is chosen once, at start-up; changing it in the
   // settings restarts the overlay.
-  const wanted = (await invoke<string | null>("engine_override")) ?? settings.fluidEngine;
-  if (wanted !== "cpu") {
+  if (wanted !== "cpu" && wanted !== "lf") {
     const palette = BRANDS.flatMap((b) => [((b.drink >> 16) & 255) / 255, ((b.drink >> 8) & 255) / 255, (b.drink & 255) / 255]);
     // "pool": height-field water with droplets (the default). "flip" and
     // "gpu" are the particle solvers, which need WebGPU.
