@@ -229,7 +229,20 @@ export function armSelfTest(world: World, width: number, floor: number) {
     // should stop moving: compare the depth of every column a few times.
     const stillness = async (label: string) => {
       let last = world.surfaceDepths();
-      if (!last) return;
+      if (!last) {
+        // Engines run in the worker report no depths; how fast the fastest
+        // particle and can are still moving says the same thing.
+        let liquid = 0;
+        let fastest = 0;
+        for (let k = 0; k < 10; k++) {
+          await wait(250);
+          const m = world.motion();
+          liquid = Math.max(liquid, m.liquid);
+          fastest = Math.max(fastest, m.fastest);
+        }
+        say(`pool at rest ${label} (${world.engine}): fastest particle ${liquid.toFixed(0)} px/s, fastest can ${fastest.toFixed(0)} px/s`);
+        return;
+      }
       let moved = 0;
       let samples = 0;
       let fastest = 0;

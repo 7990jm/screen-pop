@@ -54,6 +54,14 @@ const DRAIN_SWALLOW = 70;
 const LEDGE_TOLERANCE = 12;
 const LEDGE_HALF = 5;
 /** Liquid slower than this (px/s) for this long (s) counts as at rest. */
+/** Scale on a can's weight when it is turned into a density (see `density`). */
+const CAN_DENSITY = 1.3;
+/** Drag (per second) on a can fully in the liquid, the number of particles
+ *  touching it that counts as fully in, and the size of one of the engine's
+ *  particle-body contact records in 4-byte words. */
+const LIQUID_DRAG = 7;
+const WET_AT = 14;
+const CONTACT_WORDS = 7;
 const REST_SPEED = 6;
 const REST_FOR = 1;
 
@@ -112,6 +120,10 @@ export class LfSim {
     def.radius = LF_PARTICLE_RADIUS / UNIT;
     // As dense as the cans are reckoned against: a full can just floats.
     def.density = 1;
+    // Half the engine's usual surface tension: at full strength the liquid
+    // held together in lumps, like jelly, where a can pushed through it.
+    def.surfaceTensionPressureStrength = 0.1;
+    def.surfaceTensionNormalStrength = 0.1;
     def.maxCount = Math.floor(this.fluid.length / FLUID_STRIDE);
     this.liquid = this.world.CreateParticleSystem(def);
     // At the limit the oldest liquid makes way for new.
@@ -185,6 +197,13 @@ export class LfSim {
     };
   }
 
+  /** A can's density against the liquid's 1: its weight over the space it
+   *  takes up, scaled so that a full, unopened can is a little denser than
+   *  the drink and sinks, while an empty one rides high. */
+  private density(can: CanBody) {
+    return (can.mass * CAN_DENSITY) / ((4 * can.hw * can.hh) / (UNIT * UNIT));
+  }
+
   /** Give a can the outline for how crushed and swollen it is, weighing
    *  what it is meant to. */
   private shape(can: CanBody) {
@@ -198,7 +217,7 @@ export class LfSim {
     def.shape = shape;
     def.friction = 0.55;
     def.restitution = 0.18;
-    def.density = can.mass / ((4 * hw * hh) / (UNIT * UNIT));
+    def.density = this.density(can);
     can.fixture = can.body.CreateFixture(def);
   }
 
@@ -288,7 +307,7 @@ export class LfSim {
         const can = this.cans.get(m.id);
         if (!can) break;
         can.mass = m.mass;
-        can.fixture.SetDensity(m.mass / ((4 * can.hw * can.hh) / (UNIT * UNIT)));
+        can.fixture.SetDensity(this.density(can));
         can.body.ResetMassData();
         break;
       }
@@ -439,6 +458,30 @@ export class LfSim {
     }
     if (this.drain !== null) this.runDrain(this.drain);
     this.world.Step(LIQUID_STEP, VELOCITY_PASSES, POSITION_PASSES, PARTICLE_PASSES);
+    this.drag();
+  }
+
+  /** Liquid drags on a can moving through it. The engine pushes cans and
+   *  particles off each other but has no such drag, and without it a can
+   *  dropped on the surface bounced on it like a ball. How much of a can is
+   *  in the liquid is read off the engine's list of particles touching it. */
+  private drag() {
+    const touching = new Map<number, number>();
+    const count = this.liquid.GetBodyContactCount();
+    if (count > 0) {
+      // Each record: particle index, body, fixture, weight, normal (x, y), mass.
+      const at = b.getPointer(this.liquid.GetBodyContacts()) >> 2;
+      const words = b.HEAP32 as Int32Array;
+      for (let k = 0; k < count; k++) {
+        const body = words[at + k * CONTACT_WORDS + 1];
+        touching.set(body, (touching.get(body) ?? 0) + 1);
+      }
+    }
+    for (const can of this.cans.values()) {
+      const wet = Math.min(1, (touching.get(b.getPointer(can.body)) ?? 0) / WET_AT);
+      can.body.SetLinearDamping(LIQUID_DRAG * wet);
+      if (this.hand?.can !== can) can.body.SetAngularDamping(tuning.freeAngularDamping + LIQUID_DRAG * 0.6 * wet);
+    }
   }
 
   /** Liquid that reaches the hole is gone, and so is a can the liquid has
@@ -493,6 +536,21 @@ export class LfSim {
       this.state[o + S_ANGLE] = can.body.GetAngle();
       this.state[o + S_VX] = v.x * UNIT;
       this.state[o + S_VY] = v.y * UNIT;
+    }
+    // Liquid that has got out of the play area (thrown over the top of a
+    // wall, say) would fall for ever; it is let go.
+    {
+      const n = this.liquid.GetParticleCount();
+      if (n > 0) {
+        const xy = new Float32Array(b.HEAPF32.buffer, b.getPointer(this.liquid.GetPositionBuffer()), n * 2);
+        const maxX = (this.bounds.width + ESCAPE_MARGIN) / UNIT;
+        const maxY = (this.bounds.floor + ESCAPE_MARGIN) / UNIT;
+        for (let k = n - 1; k >= 0; k--) {
+          const x = xy[k * 2];
+          const y = xy[k * 2 + 1];
+          if (x < -ESCAPE_MARGIN / UNIT || x > maxX || y > maxY || y < -60) this.liquid.DestroyParticle(k);
+        }
+      }
     }
     const count = Math.min(this.liquid.GetParticleCount(), Math.floor(this.fluid.length / FLUID_STRIDE));
     let fastest = 0;

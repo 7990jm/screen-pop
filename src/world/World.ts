@@ -53,6 +53,11 @@ const MOUTH_WIDTH = 20;
 const STREAM_PACKING = 1.25;
 const MOUTH_CLEAR = 8;
 const SPRAY_LEAD = 0.07;
+/** Width (px) of the opening in a can's lid, the lean past which pouring
+ *  glugs, and how many glugs a second. */
+const CAN_MOUTH = 12;
+const GLUG_FROM = 0.6;
+const GLUG_HZ = 5;
 /** Pressure from which a can counts as fully swollen. */
 const FULL_SWELL = 0.95;
 /** Half the gap (px) between the two lanes of a poured stream. */
@@ -99,6 +104,7 @@ export class World {
   private gpuFrames = 0;
   /** Liquid one particle stands for (px²) in whichever engine is running. */
   private particleArea = PARTICLE_AREA;
+  private gravityNow = { x: 0, y: DEFAULT_GRAVITY };
   private readonly renderer: Renderer;
   private readonly cans = new Map<number, Entry>();
   private nextId = 1;
@@ -183,6 +189,7 @@ export class World {
 
   /** Point gravity somewhere other than straight down (px/s², y down). */
   setGravity(x: number, y: number) {
+    this.gravityNow = { x, y };
     this.gpu?.setGravity(x, y);
     this.send({ type: "gravity", x, y });
   }
@@ -356,7 +363,13 @@ export class World {
       const entry = this.cans.get(this.state[o + S_ID]);
       which = `${entry?.can.state} fill=${entry?.can.fill.toFixed(2)} at ${this.state[o + S_X].toFixed(0)},${this.state[o + S_Y].toFixed(0)} v=${this.state[o + S_VX].toFixed(0)},${this.state[o + S_VY].toFixed(0)} jet=${entry?.jet ? "yes" : "no"} tossed=${entry?.tossed}`;
     }
-    return { fastest, which, airborne: (this.gpu as { airborne?: number } | null)?.airborne ?? 0 };
+    // Fastest liquid particle (px/s), where the worker runs the liquid.
+    let liquid = 0;
+    if (!this.gpu) {
+      const n = this.fluidInfo[0];
+      for (let i = 0; i < n; i++) liquid = Math.max(liquid, Math.hypot(this.fluid[i * 7 + 2], this.fluid[i * 7 + 3]));
+    }
+    return { fastest, which, liquid, airborne: (this.gpu as { airborne?: number } | null)?.airborne ?? 0 };
   }
 
   /** Fade every can away, leaving the liquid (self-test). */
@@ -595,6 +608,46 @@ export class World {
     }
   }
 
+  /** Pour as a real can does (LiquidFun engine): out of the opening at the
+   *  rim of the lid on whichever side is lower, in a stream as wide as that
+   *  opening. How fast it leaves follows Torricelli's law (the speed of a
+   *  fall from the drink's surface to the opening), and how much leaves is
+   *  what an opening that wide passes at that speed, so a full can pours
+   *  hard, the last of it dribbles, and a whole can takes some seconds.
+   *  Tipped right over, air has to get in past the drink, and it glugs. */
+  private pourFromMouth(entry: Entry, o: number, tip: number, dt: number, id: number) {
+    const { can } = entry;
+    const a = this.state[o + S_ANGLE];
+    // Up out of the lid, and across the can.
+    const ux = Math.sin(a);
+    const uy = -Math.cos(a);
+    const wx = Math.cos(a);
+    const wy = Math.sin(a);
+    const g = Math.hypot(this.gravityNow.x, this.gravityNow.y) || 1;
+    const side = wx * this.gravityNow.x + wy * this.gravityNow.y >= 0 ? 1 : -1;
+    const off = side * (CAN_W / 2 - CAN_MOUTH / 2 - 3);
+    const mx = this.state[o + S_X] + ux * (CAN_H / 2 + 4) + wx * off;
+    const my = this.state[o + S_Y] + uy * (CAN_H / 2 + 4) + wy * off;
+    const head = can.fill * CAN_H * Math.max(0.1, tip);
+    const speed = 50 + 0.6 * Math.sqrt(2 * g * head);
+    const glug = tip > GLUG_FROM ? 0.3 + 0.7 * Math.max(0, Math.sin(performance.now() * 0.001 * 2 * Math.PI * GLUG_HZ + id)) : 1;
+    const poured = can.pour(tip, dt, (CAN_MOUTH * speed * glug * dt) / (CAN_W * CAN_H * settings.drinkVolume));
+    if (poured <= 0) return 0;
+    entry.pourDebt += poured;
+    const perCan = dropsPerCan(this.particleArea);
+    const drops = Math.floor(entry.pourDebt * perCan);
+    entry.pourDebt -= drops / perCan;
+    const tint = can.brand % BRANDS.length;
+    const vx = this.state[o + S_VX] + ux * speed;
+    const vy = this.state[o + S_VY] + uy * speed;
+    for (let n = 0; n < drops; n++) {
+      const across = (Math.random() - 0.5) * CAN_MOUTH;
+      const lead = ((n + Math.random()) / drops) * dt;
+      this.drops.push(mx + wx * across + vx * lead, my + wy * across + vy * lead, vx, vy, tint);
+    }
+    return poured;
+  }
+
   private pushRegions() {
     const regions = this.extraRegions();
     for (let i = 0, n = this.count; i < n; i++) {
@@ -694,7 +747,10 @@ export class World {
       const lean = Math.acos(Math.max(-1, Math.min(1, Math.cos(this.state[o + S_ANGLE]))));
       const spillsAt = POUR_FULL_LEAN + (1 - can.fill) * (POUR_EMPTY_LEAN - POUR_FULL_LEAN);
       const tip = Math.max(0, Math.min(1, (lean - spillsAt) / POUR_RAMP));
-      const poured = can.pour(tip, dt);
+      if (this.simEngine === "lf") {
+        if (tip > 0 && can.state === "open" && this.pourFromMouth(entry, o, tip, dt, id) > 0) this.send({ type: "mass", id, mass: massOf(can) });
+      }
+      const poured = this.simEngine === "lf" ? 0 : can.pour(tip, dt);
       if (poured > 0) {
         // Torricelli: liquid leaves a hole at the speed it would reach falling
         // from the surface above it, so a full, steeply tipped can pours fast

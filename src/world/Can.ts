@@ -105,10 +105,11 @@ export class Can {
   }
 
   /** Pour for `dt` with the mouth tipped `tip` below level (0 level, 1
-   *  straight down). Returns the share of a full can that came out. */
-  pour(tip: number, dt: number): number {
+   *  straight down). Returns the share of a full can that came out. `share`
+   *  overrides how much would leave, for when the mouth decides that. */
+  pour(tip: number, dt: number, share = POUR_RATE * tip * dt): number {
     if (this.state !== "open" || tip <= 0) return 0;
-    const out = Math.min(this.fill, POUR_RATE * tip * dt);
+    const out = Math.min(this.fill, share);
     this.drain(out);
     return out;
   }
