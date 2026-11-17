@@ -1,0 +1,279 @@
+import * as THREE from "three";
+import { FLUID_STRIDE, F_BASE, F_COUNT, F_RGB, SPACING } from "../physics/Fluid";
+
+/** The blob layer is drawn at this share of the screen's pixel density. */
+const DETAIL = 0.75;
+/** Radius of one particle's soft blob. Larger than the spacing so that
+ *  neighbours overlap and merge into a single body of liquid. */
+const BLOB_RADIUS = SPACING * 1.7;
+/** Each particle is drawn this many times, smeared back along its motion,
+ *  so fast liquid reads as a streak or a stream rather than separate dots. */
+const SMEAR = 7;
+/** How far back in time the smear reaches (seconds), and its longest length. */
+const SMEAR_TIME = 0.045;
+const SMEAR_MAX = 54;
+/** Weight of each copy of a fully stretched particle. A still particle's
+ *  copies coincide and share its weight; a stretched one's are spread out,
+ *  so each must carry more or the streak would be too faint to show. */
+const SMEAR_WEIGHT = 0.5;
+/** Weights are scaled down so a deep pool still fits in an 8-bit target. */
+const WEIGHT = 0.2;
+/** How far apart the blur's samples are, in texels of the blob layer. */
+const BLUR_SPREAD = 1.6;
+/** Share of the previous frame kept when averaging frames. */
+const TEMPORAL_KEEP = 0.45;
+/** A pixel is liquid where the summed weight exceeds this. */
+const THRESHOLD = 0.11;
+const OPACITY = 0.88;
+
+/** Draws the liquid as "metaballs": every particle is a soft blob, the blobs
+ *  are added up off-screen, and wherever the sum is high enough is liquid.
+ *  That turns a cloud of points into a continuous surface with a shaded,
+ *  foamy edge. */
+export class Liquid {
+  private readonly blobs = new THREE.Scene();
+  private readonly screen = new THREE.Scene();
+  private readonly screenCamera = new THREE.Camera();
+  /** Where the blobs are summed; then blurred via `scratch`; then blended
+   *  with the previous frame's result (`history` holds the last two). */
+  private readonly target = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+  private readonly scratch = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+  private readonly history = [
+    new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false }),
+    new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false }),
+  ];
+  private latest = 0;
+  private readonly quad: THREE.Mesh;
+  private readonly blur: THREE.ShaderMaterial;
+  private readonly blend: THREE.ShaderMaterial;
+  private readonly geometry = new THREE.BufferGeometry();
+  private readonly positions: Float32Array;
+  private readonly tints: Float32Array;
+  private readonly weights: Float32Array;
+  private readonly points: THREE.Points;
+  private readonly base: THREE.Mesh;
+  private readonly baseMaterial: THREE.ShaderMaterial;
+  private readonly pointMaterial: THREE.ShaderMaterial;
+  private readonly composite: THREE.ShaderMaterial;
+  /** True when there is anything to draw. */
+  visible = false;
+
+  constructor(max: number) {
+    this.positions = new Float32Array(max * SMEAR * 3);
+    this.tints = new Float32Array(max * SMEAR * 3);
+    this.weights = new Float32Array(max * SMEAR);
+    this.geometry.setAttribute("position", new THREE.BufferAttribute(this.positions, 3).setUsage(THREE.DynamicDrawUsage));
+    this.geometry.setAttribute("tint", new THREE.BufferAttribute(this.tints, 3).setUsage(THREE.DynamicDrawUsage));
+    this.geometry.setAttribute("weight", new THREE.BufferAttribute(this.weights, 1).setUsage(THREE.DynamicDrawUsage));
+    this.geometry.setDrawRange(0, 0);
+
+    const additive = {
+      transparent: true, depthTest: false, depthWrite: false,
+      blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+      blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor,
+    } as const;
+    this.pointMaterial = new THREE.ShaderMaterial({
+      ...additive,
+      uniforms: { size: { value: 1 } },
+      vertexShader: `
+        attribute vec3 tint;
+        attribute float weight;
+        uniform float size;
+        varying vec3 vTint;
+        varying float vWeight;
+        void main() {
+          vTint = tint;
+          vWeight = weight;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = size;
+        }`,
+      fragmentShader: `
+        varying vec3 vTint;
+        varying float vWeight;
+        void main() {
+          vec2 p = gl_PointCoord * 2.0 - 1.0;
+          float d = dot(p, p);
+          if (d > 1.0) discard;
+          float w = (1.0 - d) * (1.0 - d) * ${WEIGHT.toFixed(3)} * vWeight;
+          gl_FragColor = vec4(vTint * w, w);
+        }`,
+    });
+    this.points = new THREE.Points(this.geometry, this.pointMaterial);
+    this.points.frustumCulled = false;
+    this.blobs.add(this.points);
+
+    // The settled base level is a solid slab added into the same sum.
+    this.baseMaterial = new THREE.ShaderMaterial({
+      ...additive,
+      uniforms: { tint: { value: new THREE.Color(1, 1, 1) } },
+      vertexShader: `void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `uniform vec3 tint; void main() { gl_FragColor = vec4(tint * 0.5, 0.5); }`,
+    });
+    this.base = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.baseMaterial);
+    this.base.frustumCulled = false;
+    this.blobs.add(this.base);
+
+    this.composite = new THREE.ShaderMaterial({
+      transparent: true, depthTest: false, depthWrite: false, premultipliedAlpha: true,
+      uniforms: { map: { value: this.target.texture }, texel: { value: new THREE.Vector2(1, 1) } },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+      fragmentShader: `
+        uniform sampler2D map;
+        uniform vec2 texel;
+        varying vec2 vUv;
+        const float T = ${THRESHOLD.toFixed(3)};
+        void main() {
+          vec4 t = texture2D(map, vUv);
+          float w = t.a;
+          float inside = smoothstep(T - 0.02, T + 0.015, w);
+          if (inside <= 0.0) discard;
+          vec3 col = t.rgb / max(w, 1e-3);
+          // The slope of the summed field stands in for a surface normal.
+          float l = texture2D(map, vUv - vec2(texel.x, 0.0)).a;
+          float r = texture2D(map, vUv + vec2(texel.x, 0.0)).a;
+          float d = texture2D(map, vUv - vec2(0.0, texel.y)).a;
+          float u = texture2D(map, vUv + vec2(0.0, texel.y)).a;
+          vec3 n = normalize(vec3((l - r) * 7.0, (d - u) * 7.0, 1.0));
+          float shine = pow(max(dot(n, normalize(vec3(-0.45, 0.6, 0.65))), 0.0), 26.0);
+          // Thin liquid near the edge reads paler, like foam.
+          // (A narrow band: the blurred field rises slowly, and a wide band
+          // washed whole pools out to grey.)
+          float edge = 1.0 - smoothstep(T, T + 0.035, w);
+          col = mix(col * 0.92, vec3(1.0), edge * 0.3) + shine * 0.5;
+          float a = inside * ${OPACITY.toFixed(2)};
+          gl_FragColor = vec4(col * a, a);
+        }`,
+    });
+    // Particles jostle a little even at rest, which made the liquid's edge
+    // crawl. Two things calm it: the summed field is blurred before the
+    // threshold is applied, so the outline follows the mass of liquid rather
+    // than individual particles, and each frame is averaged with the last.
+    const pass = `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+    const opaque = { depthTest: false, depthWrite: false, blending: THREE.NoBlending } as const;
+    this.blur = new THREE.ShaderMaterial({
+      ...opaque,
+      uniforms: { map: { value: null }, step: { value: new THREE.Vector2() } },
+      vertexShader: pass,
+      fragmentShader: `
+        uniform sampler2D map;
+        uniform vec2 step;
+        varying vec2 vUv;
+        void main() {
+          // Nine-tap Gaussian.
+          vec4 sum = texture2D(map, vUv) * 0.2270270270;
+          sum += (texture2D(map, vUv + step * 1.3846153846) + texture2D(map, vUv - step * 1.3846153846)) * 0.3162162162;
+          sum += (texture2D(map, vUv + step * 3.2307692308) + texture2D(map, vUv - step * 3.2307692308)) * 0.0702702703;
+          gl_FragColor = sum;
+        }`,
+    });
+    this.blend = new THREE.ShaderMaterial({
+      ...opaque,
+      uniforms: { now: { value: null }, before: { value: null }, keep: { value: TEMPORAL_KEEP } },
+      vertexShader: pass,
+      fragmentShader: `
+        uniform sampler2D now;
+        uniform sampler2D before;
+        uniform float keep;
+        varying vec2 vUv;
+        void main() { gl_FragColor = mix(texture2D(now, vUv), texture2D(before, vUv), keep); }`,
+    });
+    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.composite);
+    this.quad.frustumCulled = false;
+    this.screen.add(this.quad);
+  }
+
+  resize(width: number, height: number, pixelRatio: number) {
+    const scale = pixelRatio * DETAIL;
+    const w = Math.max(1, Math.round(width * scale));
+    const h = Math.max(1, Math.round(height * scale));
+    for (const t of [this.target, this.scratch, ...this.history]) t.setSize(w, h);
+    this.pointMaterial.uniforms.size.value = BLOB_RADIUS * 2 * scale;
+    this.composite.uniforms.texel.value.set(1 / this.target.width, 1 / this.target.height);
+  }
+
+  /** Copy the simulation's readout. Positions arrive in y-down pixels. */
+  sync(fluid: Float32Array, info: Float32Array, width: number, floor: number, screenH: number) {
+    const count = info[F_COUNT];
+    const { positions, tints, weights } = this;
+    for (let i = 0; i < count; i++) {
+      const o = i * FLUID_STRIDE;
+      let bx = fluid[o + 2] * SMEAR_TIME;
+      let by = fluid[o + 3] * SMEAR_TIME;
+      const length = Math.sqrt(bx * bx + by * by);
+      if (length > SMEAR_MAX) {
+        bx *= SMEAR_MAX / length;
+        by *= SMEAR_MAX / length;
+      }
+      const stretch = Math.min(1, length / SMEAR_MAX);
+      const weight = 1 / SMEAR + (SMEAR_WEIGHT - 1 / SMEAR) * stretch;
+      for (let k = 0; k < SMEAR; k++) {
+        const at = (i * SMEAR + k) * 3;
+        const back = k / (SMEAR - 1);
+        positions[at] = fluid[o] - bx * back;
+        positions[at + 1] = screenH - (fluid[o + 1] - by * back);
+        tints[at] = fluid[o + 4];
+        tints[at + 1] = fluid[o + 5];
+        tints[at + 2] = fluid[o + 6];
+        weights[i * SMEAR + k] = weight;
+      }
+    }
+    this.geometry.getAttribute("position").needsUpdate = true;
+    this.geometry.getAttribute("tint").needsUpdate = true;
+    this.geometry.getAttribute("weight").needsUpdate = true;
+    this.geometry.setDrawRange(0, count * SMEAR);
+
+    const level = info[F_BASE];
+    this.base.visible = level > 0.5;
+    // Overlap the particles resting on the slab so no seam shows.
+    const top = level + SPACING;
+    this.base.scale.set(width, top, 1);
+    this.base.position.set(width / 2, screenH - floor + top / 2, 0);
+    (this.baseMaterial.uniforms.tint.value as THREE.Color).setRGB(info[F_RGB], info[F_RGB + 1], info[F_RGB + 2]);
+    this.visible = count > 0 || this.base.visible;
+  }
+
+  private run(gl: THREE.WebGLRenderer, material: THREE.ShaderMaterial, into: THREE.WebGLRenderTarget) {
+    this.quad.material = material;
+    gl.setRenderTarget(into);
+    gl.render(this.screen, this.screenCamera);
+  }
+
+  /** Sum the blobs off-screen and smooth the result. Call before drawing
+   *  the main scene. */
+  accumulate(gl: THREE.WebGLRenderer, camera: THREE.Camera) {
+    if (!this.visible) return;
+    gl.setRenderTarget(this.target);
+    gl.setClearColor(0x000000, 0);
+    gl.clear();
+    gl.render(this.blobs, camera);
+
+    const texel = this.composite.uniforms.texel.value as THREE.Vector2;
+    this.blur.uniforms.map.value = this.target.texture;
+    this.blur.uniforms.step.value.set(texel.x * BLUR_SPREAD, 0);
+    this.run(gl, this.blur, this.scratch);
+    this.blur.uniforms.map.value = this.scratch.texture;
+    this.blur.uniforms.step.value.set(0, texel.y * BLUR_SPREAD);
+    this.run(gl, this.blur, this.target);
+
+    const before = this.history[this.latest];
+    this.latest = 1 - this.latest;
+    this.blend.uniforms.now.value = this.target.texture;
+    this.blend.uniforms.before.value = before.texture;
+    this.run(gl, this.blend, this.history[this.latest]);
+    this.composite.uniforms.map.value = this.history[this.latest].texture;
+    this.quad.material = this.composite;
+    gl.setRenderTarget(null);
+  }
+
+  /** Lay the liquid over whatever has been drawn so far. */
+  overlay(gl: THREE.WebGLRenderer) {
+    if (!this.visible) return;
+    const auto = gl.autoClear;
+    gl.autoClear = false;
+    gl.render(this.screen, this.screenCamera);
+    gl.autoClear = auto;
+  }
+}

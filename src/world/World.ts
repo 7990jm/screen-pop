@@ -1,0 +1,602 @@
+import { invoke } from "@tauri-apps/api/core";
+import { sfx } from "../audio/AudioBus";
+import {
+  CAN_H, CAN_W, CRUSHED_HEIGHT, DEFAULT_GRAVITY, EMPTY_MASS, FULL_MASS, MAX_CANS, MAX_PARTICLES, M_COUNT, M_FRAME, STRIDE, S_ANGLE,
+  S_ID, S_VX, S_VY, S_X, S_Y, type Bounds, type FromSim, type ToSim,
+} from "../physics/protocol";
+import { FLUID_INFO, FLUID_STRIDE, PARTICLE_AREA } from "../physics/Fluid";
+import { BRANDS, CRUSH_STYLES } from "../render/CanMesh";
+import { Renderer } from "../render/Renderer";
+import { buzz, HAPTIC_ALIGNMENT, HAPTIC_GENERIC, HAPTIC_LEVEL_CHANGE } from "../input/haptics";
+import { settings } from "../settings/schema";
+import { bump } from "../settings/stats";
+import { Can, CHAIN_FROM, CRUSH_STEPS } from "./Can";
+
+export type Rect = { x: number; y: number; w: number; h: number };
+export type Pick = { id: number; localX: number; localY: number };
+
+/** Liquid particles a can turns into, at the user's chosen drink volume. */
+const dropsPerCan = () => (CAN_W * CAN_H * settings.drinkVolume) / PARTICLE_AREA;
+/** Drink colours as r, g, b triples by brand. */
+const PALETTE = BRANDS.flatMap((b) => [((b.drink >> 16) & 255) / 255, ((b.drink >> 8) & 255) / 255, (b.drink & 255) / 255]);
+
+/** Peak acceleration (px/s²) of a can bursting at full pressure. */
+const JET_ACCEL = 21_000;
+/** How long a burst can keeps thrusting, by burst power 0 and 1, seconds. */
+const JET_SECONDS: [number, number] = [0.7, 2.4];
+/** Thrust and outflow fall away along this curve rather than cutting out. */
+const jetFade = (progress: number) => Math.pow(Math.max(0, 1 - progress), 1.5);
+/** Area under `jetFade`, used to make the jet drain exactly what was left. */
+const JET_FADE_AREA = 1 / 2.5;
+/** A can moving at least this fast (px/s) sets off swollen cans it reaches. */
+const CHAIN_SPEED = 900;
+const CHAIN_REACH = CAN_H * 0.95;
+/** Lean from upright (radians) at which a full can starts to pour, the lean
+ *  an almost empty one needs, and how much further gives the full rate. */
+const POUR_FULL_LEAN = (30 * Math.PI) / 180;
+const POUR_EMPTY_LEAN = (105 * Math.PI) / 180;
+const POUR_RAMP = (45 * Math.PI) / 180;
+/** How crushed a can must be before throwing it off the top of the screen
+ *  gets rid of it. A can merely dented by bursting needs a squeeze first. */
+const THROW_AWAY_CRUSH = 0.5;
+/** Upward speed (px/s) at release that counts as throwing a can away, and
+ *  the upward acceleration (px/s²) that then carries it off the screen. */
+const TOSS_SPEED = 1500;
+const TOSS_LIFT = 14_000;
+/** Half the gap (px) between the two lanes of a poured stream. */
+const STREAM_LANE = 3.5;
+/** A can's physical body is resized each time its pressure has changed by
+ *  this much. */
+const SHAPE_STEP = 0.06;
+/** How fast a can being cleared away shrinks to nothing, per second. */
+const FADE_RATE = 4;
+
+/** `fade` is 1 normally and runs down to 0 while a can is being cleared away. */
+/** The simulation writes its results into memory shared with this thread
+ *  when the webview allows it (dev builds). The packaged app does not, so
+ *  there the worker posts copies instead. */
+const SHARED = typeof SharedArrayBuffer === "function";
+const alloc = (bytes: number): ArrayBufferLike => (SHARED ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes));
+
+type Jet = { t: number; seconds: number; power: number; curl: number; held: number };
+/** `swell` is the pressure the can's physical body was last sized for. */
+type Entry = {
+  can: Can; vx: number; vy: number; pourDebt: number; fade: number; fading: boolean; jet: Jet | null; swell: number;
+  /** Which of the crushed shapes this can will take. */
+  style: number;
+  /** Set once a crushed can has been flung upward to be thrown away: it
+   *  keeps rising off the top of the screen instead of falling back. */
+  tossed: boolean;
+};
+
+/** Owns the cans: talks to the simulation worker, applies the can rules,
+ *  draws, and keeps the native click-through hit test supplied with where
+ *  the cans are. */
+export class World {
+  private readonly sim = new Worker(new URL("../physics/sim.worker.ts", import.meta.url), { type: "module" });
+  private readonly meta = new Int32Array(alloc(8));
+  private readonly state = new Float32Array(alloc(MAX_CANS * STRIDE * 4));
+  private readonly fluid = new Float32Array(alloc(MAX_PARTICLES * FLUID_STRIDE * 4));
+  private readonly fluidInfo = new Float32Array(alloc(FLUID_INFO * 4));
+  /** Liquid emitted this frame, sent to the simulation in one message. */
+  private drops: number[] = [];
+  private readonly renderer: Renderer;
+  private readonly cans = new Map<number, Entry>();
+  private nextId = 1;
+  private held: number | null = null;
+  private seenFrame = -1;
+  private lastDraw = performance.now();
+  private regionsSent = 0;
+  private lastBuzz = 0;
+  private dirty = true;
+  /** While set, only forced ledge updates apply (the self-test builds its
+   *  own scene and must not have real windows in it). */
+  ledgesLocked = false;
+  /** Called when a crushed can is thrown away off the top of the screen. */
+  onBinned: () => void = () => {};
+  /** Extra interactive rectangles that are not cans (debug panel). */
+  extraRegions: () => Rect[] = () => [];
+
+  /** `particles` is how much liquid is simulated at once (see Fluid). */
+  constructor(canvas: HTMLCanvasElement, private bounds: Bounds, private readonly particles = 5000) {
+    this.renderer = new Renderer(canvas, MAX_PARTICLES);
+    this.sim.onmessage = (e: MessageEvent<FromSim>) => {
+      const m = e.data;
+      if (m.type === "gone") this.cans.delete(m.id);
+      else if (m.type === "frame") {
+        this.state.set(m.cans);
+        this.fluid.set(m.fluid);
+        this.fluidInfo.set(m.fluidInfo);
+        this.meta[M_COUNT] = m.count;
+        this.meta[M_FRAME]++;
+      }
+    };
+    this.send({
+      type: "init", shared: SHARED, meta: this.meta.buffer, state: this.state.buffer,
+      bounds, gravity: DEFAULT_GRAVITY, fluid: this.fluid.buffer, fluidInfo: this.fluidInfo.buffer,
+      particles: this.particles, palette: PALETTE,
+    });
+    requestAnimationFrame(this.frame);
+  }
+
+  private send(msg: ToSim) {
+    this.sim.postMessage(msg);
+  }
+
+  get count() {
+    return this.meta[M_COUNT];
+  }
+
+  get width() {
+    return this.bounds.width;
+  }
+
+  setBounds(bounds: Bounds) {
+    this.bounds = bounds;
+    this.renderer.resize();
+    this.send({ type: "bounds", bounds });
+    this.dirty = true;
+  }
+
+  /** Point gravity somewhere other than straight down (px/s², y down). */
+  setGravity(x: number, y: number) {
+    this.send({ type: "gravity", x, y });
+  }
+
+  /** `pressure` above 0 makes a pre-shaken can; `style` fixes which
+   *  crushed shape it will take instead of leaving it to chance. */
+  spawn(x: number, y: number, vx = 0, vy = 0, pressure = 0, style = Math.floor(Math.random() * CRUSH_STYLES.length)) {
+    // Past the cap the oldest can still standing makes way for the new one.
+    if (this.cans.size >= Math.min(MAX_CANS, settings.maxCans)) {
+      const oldest = [...this.cans.values()].find((e) => !e.fading);
+      if (oldest) oldest.fading = true;
+      if (this.cans.size >= MAX_CANS) return;
+    }
+    bump("summoned");
+    const id = this.nextId++;
+    this.cans.set(id, { can: new Can(Math.floor(Math.random() * BRANDS.length), pressure), vx, vy, pourDebt: 0, fade: 1, fading: false, jet: null, swell: 0,
+      style,
+      tossed: false,
+    });
+    this.send({
+      type: "spawn", id, vx, vy,
+      x: Math.min(this.bounds.width - CAN_W, Math.max(CAN_W, x)),
+      y: Math.min(this.bounds.floor - CAN_H / 2, y),
+      // A tall can topples easily, so it starts only slightly off upright.
+      angle: (Math.random() - 0.5) * 0.24,
+      spin: (Math.random() - 0.5) * 1.2,
+      mass: FULL_MASS,
+    });
+  }
+
+  /** Squeeze a can toward `level` (0 to 1); only empty cans give. */
+  crush(id: number, level: number) {
+    const can = this.cans.get(id)?.can;
+    const steps = can?.crush(level) ?? 0;
+    if (!can || can.crushed === 0) return;
+    this.send({ type: "shape", id, crush: this.bodyCrush(id), swell: 0 });
+    const done = Math.round(can.crushed * CRUSH_STEPS);
+    if (steps > 0 && can.crushed >= 1) bump("crushed");
+    for (let i = 0; i < steps; i++) {
+      sfx.crunch(done - steps + i);
+      buzz(HAPTIC_LEVEL_CHANGE);
+    }
+    this.dirty = true;
+  }
+
+  /** The crush level to give the physics for a can, such that its body is
+   *  as tall as its own crushed shape actually stands. */
+  private bodyCrush(id: number) {
+    const entry = this.cans.get(id);
+    if (!entry) return 0;
+    const stands = CRUSH_STYLES[entry.style % CRUSH_STYLES.length].height;
+    return (entry.can.crushed * (1 - stands)) / (1 - CRUSHED_HEIGHT);
+  }
+
+  /** One notch tighter: the fallback for trackpads and mice without force. */
+  crushStep(id: number) {
+    const can = this.cans.get(id)?.can;
+    if (can) this.crush(id, can.crushed + 1 / CRUSH_STEPS);
+  }
+
+  /** Shake the whole screen sideways like a tray. */
+  shove(vx: number) {
+    this.send({ type: "shove", vx });
+    this.dirty = true;
+  }
+
+  /** Pull the drain plug (liquid runs out through the floor at `x`) or put
+   *  it back. */
+  setPlug(open: boolean, x: number) {
+    this.send({ type: "plug", open, x });
+  }
+
+  /** Remove a share of the liquid only (evaporation). */
+  dry(share: number) {
+    this.send({ type: "dry", share });
+  }
+
+  /** How much liquid is being simulated, and the depth of the settled level. */
+  get liquid() {
+    return { particles: this.fluidInfo[0], base: this.fluidInfo[1], load: this.fluidInfo[5], funnel: this.fluidInfo[6] };
+  }
+
+  /** Where the most recently summoned can is now. */
+  newest() {
+    const n = this.count;
+    if (n === 0) return null;
+    const o = (n - 1) * STRIDE;
+    const can = this.cans.get(this.state[o + S_ID])?.can;
+    return {
+      x: this.state[o + S_X], y: this.state[o + S_Y], angle: this.state[o + S_ANGLE],
+      state: can?.state, fill: can?.fill ?? 0, crushed: can?.crushed ?? 0,
+    };
+  }
+
+  /** For the self-test: how many crushed shapes there are, every can's id,
+   *  and a way to empty and fully crush a can in one go. */
+  get crushStyles() {
+    return CRUSH_STYLES.length;
+  }
+  ids() {
+    return [...this.cans.keys()];
+  }
+  forceCrush(id: number) {
+    const can = this.cans.get(id)?.can;
+    if (!can) return;
+    can.open();
+    can.pour(1, 100);
+    this.send({ type: "mass", id, mass: EMPTY_MASS });
+    this.crush(id, 1);
+  }
+
+  /** A picture of the scene as it is now (JPEG bytes). */
+  capture(maxWidth?: number) {
+    this.renderer.liquid.sync(this.fluid, this.fluidInfo, this.bounds.width, this.bounds.floor, this.renderer.screenHeight);
+    return this.renderer.capture(maxWidth);
+  }
+
+  /** Raise a can's pressure directly. */
+  pressurise(id: number, pressure: number) {
+    const can = this.cans.get(id)?.can;
+    if (can) can.pressure = pressure;
+    this.dirty = true;
+  }
+
+  /** Liquid particles a full can turns into at the current setting. */
+  get dropsPerCan() {
+    return dropsPerCan();
+  }
+
+  /** Screen y of every can. */
+  heights() {
+    return Array.from({ length: this.count }, (_, i) => this.state[i * STRIDE + S_Y]);
+  }
+
+  /** Whether any liquid is on screen. */
+  get wet() {
+    return this.fluidInfo[0] > 0 || this.fluidInfo[1] > 0.5;
+  }
+
+  /** Top edges of other apps' windows for cans and liquid to rest on. */
+  setLedges(ledges: Extract<ToSim, { type: "ledges" }>["ledges"], force = false) {
+    if (this.ledgesLocked && !force) return;
+    this.send({ type: "ledges", ledges });
+  }
+
+  /** Turn the can under a point, as a two-finger scroll does. */
+  twistAt(px: number, py: number, spin: number) {
+    const pick = this.pick(px, py);
+    if (pick) this.send({ type: "kick", id: pick.id, vx: 0, vy: 0, spin });
+  }
+
+  /** Clear away a share of what is on screen, rubbish first. */
+  sweep(share: number) {
+    const order = [...this.cans.values()]
+      .filter((e) => !e.fading)
+      .sort((a, b) => Number(b.can.crushable) + b.can.crushed - (Number(a.can.crushable) + a.can.crushed));
+    for (const entry of order.slice(0, Math.ceil(order.length * share))) entry.fading = true;
+    this.send({ type: "dry", share });
+    this.dirty = true;
+  }
+
+  /** Bounce everything, as when the laptop is hit. */
+  jolt(speed: number) {
+    this.send({ type: "jolt", speed });
+  }
+
+  clear() {
+    this.cans.clear();
+    this.held = null;
+    this.drops = [];
+    this.send({ type: "clear" });
+    this.dirty = true;
+  }
+
+  /** Topmost can under a point, with the point expressed in the can's frame. */
+  pick(px: number, py: number): Pick | null {
+    for (let i = this.count - 1; i >= 0; i--) {
+      const o = i * STRIDE;
+      const dx = px - this.state[o + S_X];
+      const dy = py - this.state[o + S_Y];
+      const a = this.state[o + S_ANGLE];
+      const localX = Math.cos(a) * dx + Math.sin(a) * dy;
+      const localY = -Math.sin(a) * dx + Math.cos(a) * dy;
+      if (Math.abs(localX) <= CAN_W / 2 + 4 && Math.abs(localY) <= CAN_H / 2 + 4)
+        return { id: this.state[o + S_ID], localX, localY };
+    }
+    return null;
+  }
+
+  grab(pick: Pick, x: number, y: number) {
+    this.held = pick.id;
+    this.send({ type: "grab", ...pick, x, y });
+  }
+  drag(x: number, y: number) {
+    this.send({ type: "drag", x, y });
+  }
+  release() {
+    // Letting go of a crushed can while flicking it upward throws it away.
+    const entry = this.held === null ? undefined : this.cans.get(this.held);
+    if (entry && entry.can.crushed >= THROW_AWAY_CRUSH && entry.vy < -TOSS_SPEED) entry.tossed = true;
+    this.held = null;
+    this.send({ type: "release" });
+  }
+
+  /** Crack the tab of the can under a point. A swollen can bursts. */
+  openAt(px: number, py: number) {
+    const pick = this.pick(px, py);
+    const slot = pick && this.slotOf(pick.id);
+    const entry = pick && this.cans.get(pick.id);
+    if (!pick || slot == null || !entry) return;
+    const result = entry.can.open();
+    if (!result) return;
+    const o = slot * STRIDE;
+    if (result.burst > 0) {
+      this.ignite(pick.id, entry, o, result.burst);
+    } else {
+      bump("opened");
+      sfx.hiss(result.spray);
+      buzz(HAPTIC_GENERIC);
+      if (result.spray > 0) {
+        this.spray(entry, o, result.spray, 0.35, 500 + 1600 * result.spray);
+        this.send({ type: "mass", id: pick.id, mass: massOf(entry.can) });
+      }
+    }
+    this.dirty = true;
+  }
+
+  /** Start a burst: the can becomes a rocket whose thrust and spray fade
+   *  out over a time that grows with how swollen it was. */
+  private ignite(id: number, entry: Entry, o: number, power: number) {
+    const { can } = entry;
+    entry.jet = {
+      t: 0, power,
+      seconds: JET_SECONDS[0] + (JET_SECONDS[1] - JET_SECONDS[0]) * power,
+      curl: (Math.random() < 0.5 ? -1 : 1) * (20 + 30 * Math.random()) * power,
+      held: can.fill * 0.88,
+    };
+    // The first gulp goes everywhere at once.
+    this.spray(entry, o, can.vent(can.fill * 0.12), 2.6, 1500 + 900 * power);
+    entry.swell = 0;
+    this.send({ type: "shape", id, crush: this.bodyCrush(id), swell: 0 });
+    const a = this.state[o + S_ANGLE];
+    const pop = 500 * power * settings.burstPower;
+    this.send({ type: "kick", id, vx: -Math.sin(a) * pop, vy: Math.cos(a) * pop, spin: entry.jet.curl * 0.2 });
+    bump("burst");
+    sfx.pop();
+    buzz(HAPTIC_GENERIC);
+    setTimeout(() => buzz(HAPTIC_GENERIC), 60);
+  }
+
+  /** Advance one burst can's jet by `dt`. */
+  private thrust(id: number, entry: Entry, o: number, dt: number) {
+    const jet = entry.jet!;
+    const fade = jetFade(jet.t / jet.seconds);
+    const a = this.state[o + S_ANGLE];
+    const push = JET_ACCEL * settings.burstPower * jet.power * fade * dt;
+    // The jet leaves through the lid, so the can flies base first, and an
+    // off-centre push keeps it corkscrewing.
+    this.send({
+      type: "kick", id, vx: -Math.sin(a) * push, vy: Math.cos(a) * push,
+      spin: (jet.curl * fade + (Math.random() - 0.5) * 40 * jet.power) * dt,
+    });
+    const out = entry.can.vent((jet.held * fade * dt) / (JET_FADE_AREA * jet.seconds));
+    this.stream(entry, o, out, 700 + 1500 * jet.power * fade, dt);
+    jet.t += dt;
+    if (jet.t >= jet.seconds) {
+      this.spray(entry, o, entry.can.vent(1), 1.2, 400);
+      entry.jet = null;
+    }
+    this.send({ type: "mass", id, mass: massOf(entry.can) });
+  }
+
+  private slotOf(id: number) {
+    for (let i = 0, n = this.count; i < n; i++) if (this.state[i * STRIDE + S_ID] === id) return i;
+    return null;
+  }
+
+  /** Throw `amount` of a can's drink out of its mouth as droplets, in a cone
+   *  `spread` radians wide. */
+  private spray(entry: Entry, o: number, amount: number, spread: number, speed: number) {
+    this.emitLiquid(entry, o, amount, spread, speed, 0);
+  }
+
+  /** Let `amount` out of the mouth as a steady stream: every particle leaves
+   *  at nearly the same speed, and the ones emitted this frame are laid out
+   *  along the path the stream covered during it, so consecutive frames join
+   *  up into one unbroken ribbon instead of a puff per frame. */
+  private stream(entry: Entry, o: number, amount: number, speed: number, dt: number) {
+    this.emitLiquid(entry, o, amount, 0.05, speed, dt);
+  }
+
+  /** `dt` > 0 selects stream behaviour; 0 a burst of scattered spray. */
+  private emitLiquid(entry: Entry, o: number, amount: number, spread: number, speed: number, dt: number) {
+    const a = this.state[o + S_ANGLE];
+    // Unit vector from the can's centre toward its lid, in y-down pixels.
+    const ux = Math.sin(a);
+    const uy = -Math.cos(a);
+    const mx = this.state[o + S_X] + ux * (CAN_H / 2);
+    const my = this.state[o + S_Y] + uy * (CAN_H / 2);
+    const tint = entry.can.brand % BRANDS.length;
+    const steady = dt > 0;
+    // Amounts smaller than one particle are carried over to the next call.
+    entry.pourDebt += amount;
+    const perCan = dropsPerCan();
+    const drops = Math.floor(entry.pourDebt * perCan);
+    entry.pourDebt -= drops / perCan;
+    for (let n = 0; n < drops; n++) {
+      // Two uniform samples summed lean the cone toward its centre.
+      const t = (Math.random() + Math.random() - 1) * spread;
+      const c = Math.cos(t);
+      const sn = Math.sin(t);
+      const v = speed * (steady ? 0.96 + Math.random() * 0.08 : 0.35 + Math.random() * 0.65);
+      const vx = this.state[o + S_VX] + (ux * c - uy * sn) * v;
+      const vy = this.state[o + S_VY] + (uy * c + ux * sn) * v;
+      const lead = steady ? ((n + Math.random()) / drops) * dt : 0;
+      // A stream leaves in two lanes side by side so it reads as a ribbon,
+      // not a string of beads; spray scatters around the mouth.
+      const lane = steady ? (n % 2 ? STREAM_LANE : -STREAM_LANE) : (Math.random() - 0.5) * 14;
+      const jitter = steady ? 0 : (Math.random() - 0.5) * 14;
+      this.drops.push(mx - uy * lane + jitter + vx * lead, my + ux * lane + jitter + vy * lead, vx, vy, tint);
+    }
+  }
+
+  private pushRegions() {
+    const regions = this.extraRegions();
+    for (let i = 0, n = this.count; i < n; i++) {
+      const o = i * STRIDE;
+      const a = this.state[o + S_ANGLE];
+      const c = Math.abs(Math.cos(a));
+      const s = Math.abs(Math.sin(a));
+      const w = c * CAN_W + s * CAN_H;
+      const h = s * CAN_W + c * CAN_H;
+      regions.push({ x: this.state[o + S_X] - w / 2, y: this.state[o + S_Y] - h / 2, w, h });
+    }
+    void invoke("set_hit_regions", { regions });
+  }
+
+  /** Ask for a redraw and a hit-region refresh on the next frame. */
+  invalidate() {
+    this.dirty = true;
+  }
+
+  private frame = (now: number) => {
+    requestAnimationFrame(this.frame);
+    const frame = this.meta[M_FRAME];
+    if (frame === this.seenFrame && !this.dirty) {
+      this.lastDraw = now;
+      return;
+    }
+    this.seenFrame = frame;
+    const dt = Math.min(0.05, (now - this.lastDraw) / 1000);
+    this.lastDraw = now;
+
+    // Anything still changing on its own keeps the loop awake.
+    let lively = false;
+    const flying: number[] = [];
+    const primed: number[] = [];
+    const alive = new Set<number>();
+    for (let i = 0, n = this.count; i < n; i++) {
+      const o = i * STRIDE;
+      const id = this.state[o + S_ID];
+      const entry = this.cans.get(id);
+      if (!entry) continue;
+      alive.add(id);
+      const { can } = entry;
+      const vx = this.state[o + S_VX];
+      const vy = this.state[o + S_VY];
+
+      if (id === this.held && dt > 0) {
+        const accel = Math.hypot(vx - entry.vx, vy - entry.vy) / dt;
+        can.shake(accel, dt);
+        if (can.pressure > 0.8 && now - this.lastBuzz > 140) {
+          this.lastBuzz = now;
+          buzz(HAPTIC_ALIGNMENT);
+        }
+      } else {
+        can.rest(dt);
+      }
+      entry.vx = vx;
+      entry.vy = vy;
+      // Keep what collides in step with what is drawn as the can swells.
+      if (Math.abs(can.pressure - entry.swell) > SHAPE_STEP || (can.pressure === 0 && entry.swell !== 0)) {
+        entry.swell = can.pressure;
+        this.send({ type: "shape", id, crush: this.bodyCrush(id), swell: can.pressure });
+      }
+
+      // How far the can leans from upright decides whether it pours: a full
+      // can spills at a shallow lean, a nearly empty one has to be tipped
+      // right over. Lying on its side, a can keeps only its last fifth.
+      const lean = Math.acos(Math.max(-1, Math.min(1, Math.cos(this.state[o + S_ANGLE]))));
+      const spillsAt = POUR_FULL_LEAN + (1 - can.fill) * (POUR_EMPTY_LEAN - POUR_FULL_LEAN);
+      const tip = Math.max(0, Math.min(1, (lean - spillsAt) / POUR_RAMP));
+      const poured = can.pour(tip, dt);
+      if (poured > 0) {
+        // Torricelli: liquid leaves a hole at the speed it would reach falling
+        // from the surface above it, so a full, steeply tipped can pours fast
+        // and the last of it dribbles. (Halved: a can mouth glugs.)
+        const head = can.fill * CAN_H * Math.max(0.1, tip);
+        this.stream(entry, o, poured, 140 + 0.5 * Math.sqrt(2 * DEFAULT_GRAVITY * settings.gravity * head), dt);
+        this.send({ type: "mass", id, mass: massOf(can) });
+      }
+      if (entry.jet) this.thrust(id, entry, o, dt);
+
+      const x = this.state[o + S_X];
+      const y = this.state[o + S_Y];
+      // A crushed can flicked upward sails off the top of the screen and is
+      // gone. Any other can that goes up there falls back down.
+      if (entry.tossed) this.send({ type: "kick", id, vx: 0, vy: -TOSS_LIFT * dt, spin: 0 });
+      const binned = entry.tossed && y < -CAN_H;
+      if (entry.fading) entry.fade -= dt * FADE_RATE;
+      if (binned || entry.fade <= 0) {
+        if (this.held === id) this.held = null;
+        this.cans.delete(id);
+        alive.delete(id);
+        this.send({ type: "remove", id });
+        if (binned) {
+          sfx.clank();
+          this.onBinned();
+        }
+        continue;
+      }
+
+      if (Math.hypot(vx, vy) >= CHAIN_SPEED) flying.push(o);
+      else if (can.state === "sealed" && can.pressure >= CHAIN_FROM) primed.push(o);
+      lively ||= can.pressure > 0 || poured > 0 || entry.fading || entry.jet !== null || entry.tossed;
+      this.renderer.place(id, can.brand, entry.style, x, y, this.state[o + S_ANGLE], vx, vy, dt, {
+        swell: can.pressure, crush: can.crushed, scale: entry.fade, open: can.state !== "sealed",
+      });
+    }
+    this.renderer.prune(alive);
+
+    // Chain reaction: a can flying hard into a swollen one sets it off too.
+    for (const target of primed) {
+      const hit = flying.some((f) =>
+        Math.hypot(this.state[f + S_X] - this.state[target + S_X], this.state[f + S_Y] - this.state[target + S_Y]) < CHAIN_REACH);
+      const id = this.state[target + S_ID];
+      const entry = hit ? this.cans.get(id) : undefined;
+      const power = entry?.can.knock() ?? 0;
+      if (entry && power > 0) this.ignite(id, entry, target, power);
+    }
+
+    if (this.drops.length) {
+      this.send({ type: "drops", data: new Float32Array(this.drops) });
+      this.drops = [];
+    }
+    this.renderer.liquid.sync(this.fluid, this.fluidInfo, this.bounds.width, this.bounds.floor, this.renderer.screenHeight);
+    this.renderer.draw();
+    // Moving cans and liquid bump the frame counter by themselves.
+    this.dirty = lively || this.held !== null;
+
+    // Hit regions lag the picture by at most two frames; the native side pads them.
+    if (now - this.regionsSent > 30) {
+      this.regionsSent = now;
+      this.pushRegions();
+    }
+  };
+}
+
+function massOf(can: Can) {
+  return EMPTY_MASS + (FULL_MASS - EMPTY_MASS) * can.fill;
+}

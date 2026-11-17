@@ -1,0 +1,345 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { sfx } from "./audio/AudioBus";
+import { hudRect, report, startHud } from "./debug/Hud";
+import { armSelfTest } from "./debug/selftest";
+import { attachPointer } from "./input/Pointer";
+import { DEFAULT_GRAVITY } from "./physics/protocol";
+import { settings, update, watch, type SlapLevel } from "./settings/schema";
+import { bump, readStats } from "./settings/stats";
+import { ledgesFrom, type Win } from "./world/windowEdges";
+import { World, type Rect } from "./world/World";
+
+/** This overlay's display: where it sits on the desktop, whether it is the
+ *  main one, and its usable area (below the menu bar, above the Dock). */
+type Layout = { x: number; y: number; primary: boolean; width: number; height: number; top: number; floor: number };
+
+const SUMMON_REPEAT_MS = 110;
+/** Pressure a can summoned "pre-shaken" starts with. */
+const FIZZY = 0.8;
+
+/** Weakest hit (g) that counts as a slap at each sensitivity. Typing on the
+ *  built-in keyboard reaches roughly 0.15 to 0.3 g. */
+const SLAP_FROM: Record<SlapLevel, number> = { off: Infinity, low: 0.9, mid: 0.5, high: 0.25 };
+const SLAP_LABEL: Record<SlapLevel, string> = { off: "끔", low: "낮음", mid: "중간", high: "높음" };
+/** How much harder (g) each extra can costs, up to the cap. */
+const SLAP_PER_CAN = 0.3;
+const SLAP_MAX_CANS = 5;
+/** Slaps harder than this drop some pre-shaken cans. */
+const SLAP_FIZZY_FROM = 1.2;
+
+/** Tilt smaller than this is treated as a level desk; larger tilt is capped. */
+const TILT_DEADZONE = (3 * Math.PI) / 180;
+const TILT_MAX = (60 * Math.PI) / 180;
+/** Only bother the simulation when the tilt has changed this much. */
+const TILT_STEP = (1 * Math.PI) / 180;
+
+/** Three-finger sweep: sideways speed (px/s) given to everything per full
+ *  trackpad width of finger travel, and the share cleared per width. */
+const SWEEP_PUSH = 9000;
+const SWEEP_CLEARS = 0.1;
+/** Finger travel is banked until it adds up to this much before clearing. */
+const SWEEP_CHUNK = 0.25;
+/** Sideways speed (px/s) everything gets when the desktop is switched. */
+const SPACE_SHOVE = 2600;
+/** Share of the liquid that evaporates each second when that is turned on. */
+const EVAPORATION = 0.03;
+/** Spin (rad/s) given to a can per pixel of two-finger scroll. */
+const SCROLL_TWIST = 0.05;
+
+// Surface script errors in the dev terminal; the overlay has no console.
+for (const level of ["error", "warn"] as const) {
+  const original = console[level];
+  console[level] = (...args: unknown[]) => {
+    original(...args);
+    void invoke("diag", { msg: `console.${level}: ${args.map(String).join(" ").slice(0, 600)}` });
+  };
+}
+addEventListener("error", (e) => void invoke("diag", { msg: `JS error: ${e.message} @ ${e.filename}:${e.lineno}` }));
+addEventListener("unhandledrejection", (e) => void invoke("diag", { msg: `JS rejection: ${String(e.reason)}` }));
+
+const canvas = document.getElementById("stage") as HTMLCanvasElement;
+const hud = document.getElementById("hud") as HTMLDivElement;
+const guide = document.getElementById("guide") as HTMLDivElement;
+const drain = document.getElementById("drain") as HTMLDivElement;
+const stopper = document.getElementById("stopper") as HTMLDivElement;
+const vortex = document.getElementById("vortex") as HTMLDivElement;
+
+const rectOf = (el: HTMLElement): Rect[] => {
+  if (el.hidden) return [];
+  const b = el.getBoundingClientRect();
+  return [{ x: b.x, y: b.y, w: b.width, h: b.height }];
+};
+
+async function boot() {
+  let layout = await invoke<Layout>("layout");
+  const world = new World(canvas, { width: layout.width, floor: layout.floor });
+  world.extraRegions = () => [...hudRect(), ...rectOf(guide), ...rectOf(stopper)];
+  attachPointer(canvas, world);
+  startHud(hud, () => world.invalidate());
+
+  // --- first-run guide ------------------------------------------------------
+  const showGuide = (show: boolean) => {
+    guide.hidden = !show;
+    world.invalidate();
+  };
+  document.getElementById("guide-close")!.addEventListener("click", () => {
+    localStorage.setItem("screenpop.guideSeen", "1");
+    showGuide(false);
+  });
+  // One guide is enough: only the main display shows it.
+  showGuide(layout.primary && localStorage.getItem("screenpop.guideSeen") === null);
+  void listen("guide", () => layout.primary && showGuide(guide.hidden !== false));
+  void listen("toggle-hud", () => {
+    hud.hidden = !hud.hidden;
+    world.invalidate();
+  });
+
+  // --- cursor and summoning -------------------------------------------------
+  // `inside` is whether the cursor is on this overlay's display; with more
+  // than one display, only that one answers a summon.
+  let cursor = { x: layout.width / 2, y: layout.height / 3, inside: layout.primary };
+  let cursorEvents = 0;
+  void listen<typeof cursor>("cursor", ({ payload }) => {
+    cursor = payload;
+    cursorEvents++;
+  });
+  setInterval(() => {
+    if (cursorEvents) report("① 커서 스트림", "ok", `${cursorEvents} Hz · 캔 ${world.count}개`);
+    cursorEvents = 0;
+  }, 1000);
+
+  const summon = (x: number, y: number, pressure = 0) =>
+    world.spawn(x, y, (Math.random() - 0.5) * 300, -200, pressure);
+
+  // Holding a summon shortcut keeps pouring cans out of the cursor.
+  let repeat: ReturnType<typeof setInterval> | undefined;
+  const holdToSummon = (event: string, pressure: number) =>
+    void listen<boolean>(event, ({ payload: pressed }) => {
+      clearInterval(repeat);
+      if (!pressed || !cursor.inside) return;
+      summon(cursor.x, cursor.y, pressure);
+      repeat = setInterval(() => summon(cursor.x, cursor.y, pressure), SUMMON_REPEAT_MS);
+    });
+  holdToSummon("summon", 0);
+  holdToSummon("fizzy", FIZZY);
+  void listen<{ x: number; y: number }>("summon-at", ({ payload }) => summon(payload.x, payload.y));
+  void listen("clear", () => world.clear());
+  setInterval(() => {
+    if (settings.evaporation && world.wet) world.dry(EVAPORATION);
+  }, 1000);
+
+  // Two-finger scroll over a can turns it.
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    world.twistAt(e.clientX, e.clientY, e.deltaY * SCROLL_TWIST);
+  }, { passive: false });
+
+  // --- slaps ----------------------------------------------------------------
+  // Hitting the laptop rains cans from the top of the screen and makes the
+  // ones already there jump.
+  const showSlap = (last = "") => {
+    const from = SLAP_FROM[settings.slapLevel];
+    report("⑧ 때리기", "ok", `민감도 ${SLAP_LABEL[settings.slapLevel]}${Number.isFinite(from) ? ` (${from}g 이상)` : ""}${last}`);
+  };
+  void listen<string>("slap-level", ({ payload }) => {
+    if (payload in SLAP_FROM) update({ slapLevel: payload as SlapLevel });
+  });
+  void listen<{ a: number }>("slap", ({ payload: { a } }) => {
+    const from = SLAP_FROM[settings.slapLevel];
+    if (a < from) {
+      showSlap(` · 무시됨 ${a.toFixed(2)}g`);
+      return;
+    }
+    // Every display jumps, but the cans only rain where the cursor is.
+    const n = cursor.inside ? Math.min(SLAP_MAX_CANS, 1 + Math.floor((a - from) / SLAP_PER_CAN)) : 0;
+    for (let i = 0; i < n; i++) {
+      const fizzy = a > SLAP_FIZZY_FROM && Math.random() < 0.4;
+      world.spawn(80 + Math.random() * (world.width - 160), -100 - i * 170, (Math.random() - 0.5) * 200, 400, fizzy ? FIZZY : 0);
+    }
+    if (settings.deviceJolt) world.jolt(250 + 900 * Math.min(1, a));
+    if (cursor.inside) {
+      sfx.thud();
+      bump("slaps");
+    }
+    showSlap(` · ${readStats().today.slaps}회째 ${a.toFixed(2)}g → 캔 ${n}개`);
+  });
+  void listen<string>("motion-unavailable", ({ payload }) => report("⑧ 때리기", "bad", payload));
+
+  // --- tilt -----------------------------------------------------------------
+  // Tilting the laptop sideways tilts gravity with it.
+  let roll = 0;
+  const applyGravity = () => {
+    const g = DEFAULT_GRAVITY * settings.gravity;
+    world.setGravity(Math.sin(roll) * g, Math.cos(roll) * g);
+  };
+  void listen<{ x: number; y: number; z: number }>("gravity", ({ payload: g }) => {
+    let next = settings.tilt ? Math.atan2(g.x, Math.hypot(g.y, g.z)) * (settings.tiltFlip ? -1 : 1) : 0;
+    next = Math.abs(next) < TILT_DEADZONE ? 0 : Math.sign(next) * Math.min(TILT_MAX, Math.abs(next) - TILT_DEADZONE);
+    if (Math.abs(next - roll) < TILT_STEP && (next !== 0 || roll === 0)) return;
+    roll = next;
+    applyGravity();
+    report("⑧ 기울기", "ok", `${((roll * 180) / Math.PI).toFixed(0)}°`);
+  });
+
+  // --- the drain plug ---------------------------------------------------------
+  // A bathtub drain in the middle of the floor. Drag the stopper out and the
+  // drink runs down the hole, a whirlpool forming over it; drag it back in
+  // and the drink stays.
+  const STOPPER_FREE = 34;
+  const STOPPER_SNAP = 46;
+  let unplugged = false;
+  let gurgling: ReturnType<typeof setInterval> | undefined;
+  const hole = () => ({ x: layout.width / 2, y: layout.floor });
+  const moveStopper = (cx: number, bottom: number) => {
+    stopper.style.left = `${cx - stopper.offsetWidth / 2}px`;
+    stopper.style.top = `${bottom - stopper.offsetHeight}px`;
+    world.invalidate();
+  };
+  const setPlug = (open: boolean) => {
+    if (open === unplugged) return;
+    unplugged = open;
+    world.setPlug(open, hole().x);
+    clearInterval(gurgling);
+    if (!open) return;
+    const gurgle = () => world.wet && sfx.gurgle();
+    gurgle();
+    gurgling = setInterval(gurgle, 900);
+  };
+  /** Let go of the stopper at `cx`: into the hole if it is close, else it
+   *  drops to the floor where it is. */
+  const settleStopper = (cx: number) => {
+    const home = Math.abs(cx - hole().x) < STOPPER_SNAP;
+    stopper.classList.add("settling");
+    moveStopper(home ? hole().x : Math.min(layout.width - 40, Math.max(40, cx)), hole().y + (home ? 3 : 0));
+    setTimeout(() => stopper.classList.remove("settling"), 260);
+    setPlug(!home);
+  };
+  const placeDrain = () => {
+    drain.style.left = `${hole().x - drain.offsetWidth / 2}px`;
+    drain.style.top = `${hole().y - drain.offsetHeight}px`;
+    moveStopper(unplugged ? hole().x + 120 : hole().x, hole().y + (unplugged ? 0 : 3));
+  };
+  let grip: { dx: number; dy: number } | null = null;
+  stopper.addEventListener("mousedown", (e) => {
+    const box = stopper.getBoundingClientRect();
+    grip = { dx: e.clientX - (box.x + box.width / 2), dy: e.clientY - box.bottom };
+    stopper.classList.add("held");
+    void invoke("set_drag_lock", { locked: true });
+    e.preventDefault();
+  });
+  addEventListener("mousemove", (e) => {
+    if (!grip) return;
+    const cx = e.clientX - grip.dx;
+    const bottom = Math.min(hole().y + 3, e.clientY - grip.dy);
+    moveStopper(cx, bottom);
+    // It comes free once it is lifted or dragged clear of the hole.
+    if (Math.hypot(cx - hole().x, bottom - hole().y) > STOPPER_FREE) setPlug(true);
+  });
+  addEventListener("mouseup", () => {
+    if (!grip) return;
+    const box = stopper.getBoundingClientRect();
+    grip = null;
+    stopper.classList.remove("held");
+    void invoke("set_drag_lock", { locked: false });
+    settleStopper(box.x + box.width / 2);
+  });
+  placeDrain();
+  // The shortcut does the same without the mouse.
+  void listen("drain", () => settleStopper(unplugged ? hole().x : hole().x + 120));
+
+  // The whirlpool sits on the liquid's surface above the open drain and
+  // grows with the depth of liquid left to go down.
+  setInterval(() => {
+    const surface = world.liquid.funnel;
+    const depth = unplugged && surface >= 0 ? hole().y - surface : 0;
+    vortex.hidden = depth < 16;
+    if (vortex.hidden) return;
+    const size = Math.min(240, Math.max(70, depth * 1.7));
+    vortex.style.width = vortex.style.height = `${size}px`;
+    vortex.style.left = `${hole().x - size / 2}px`;
+    vortex.style.top = `${surface - size / 2 + size * 0.1}px`;
+  }, 50);
+
+  world.onBinned = () => bump("binned");
+
+  // --- three-finger sweep and desktop switches ------------------------------
+  // Three fingers dragged left and right shake everything like a tray, and
+  // the longer the shaking goes on the more of it is cleared away.
+  let lastX: number | null = null;
+  let banked = 0;
+  let lastSwipe = { at: 0, direction: 0 };
+  void listen<{ n: number; x: number }>("fingers", ({ payload }) => {
+    if (payload.n < 3) {
+      lastX = null;
+      banked = 0;
+      return;
+    }
+    if (lastX !== null) {
+      const dx = payload.x - lastX;
+      if (dx !== 0) lastSwipe = { at: performance.now(), direction: Math.sign(dx) };
+      if (payload.n === 3) {
+        world.shove(dx * SWEEP_PUSH);
+        banked += Math.abs(dx);
+        if (banked >= SWEEP_CHUNK) {
+          world.sweep(SWEEP_CLEARS * banked);
+          banked = 0;
+        }
+      }
+    }
+    lastX = payload.x;
+  });
+  // Arriving on another desktop, everything keeps sliding the way the
+  // desktops moved (the way the fingers went), as if carried along.
+  void listen("space-changed", () => {
+    if (!settings.spaceInertia) return;
+    const recent = performance.now() - lastSwipe.at < 800 ? lastSwipe.direction : 0;
+    world.shove((recent || (Math.random() < 0.5 ? -1 : 1)) * SPACE_SHOVE);
+  });
+
+  // --- other apps' windows --------------------------------------------------
+  let windows: Win[] = [];
+  // Windows are reported in desktop coordinates; shift them into this display's.
+  const applyLedges = () =>
+    world.setLedges(
+      settings.windowLedges
+        ? ledgesFrom(
+            windows.map((w) => ({ ...w, x: w.x - layout.x, y: w.y - layout.y })),
+            { width: layout.width, top: layout.top, floor: layout.floor },
+          )
+        : [],
+    );
+  void listen<Win[]>("windows", ({ payload }) => {
+    windows = payload;
+    applyLedges();
+  });
+  windows = await invoke<Win[]>("list_windows");
+
+  addEventListener("resize", async () => {
+    layout = await invoke<Layout>("layout");
+    world.setBounds({ width: layout.width, floor: layout.floor });
+    placeDrain();
+    if (unplugged) world.setPlug(true, hole().x);
+    applyLedges();
+  });
+
+  // --- preferences ----------------------------------------------------------
+  watch(() => {
+    void invoke("set_shake_summon", { enabled: settings.shakeSummon });
+    applyGravity();
+    applyLedges();
+    showSlap();
+  });
+  const failed = await invoke<Record<string, string>>("set_shortcuts", { shortcuts: settings.shortcuts });
+  for (const [action, why] of Object.entries(failed)) void invoke("diag", { msg: `shortcut ${action}: ${why}` });
+
+  if (layout.primary) for (let i = -1; i <= 1; i++) world.spawn(layout.width / 2 + i * 110, layout.floor - 400);
+
+  // Which graphics paths this webview offers, for choosing the liquid engine.
+  const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
+  const adapter = gpu ? await gpu.requestAdapter().catch(() => null) : null;
+  void invoke("diag", { msg: `graphics: WebGPU ${gpu ? (adapter ? "available" : "present but no adapter") : "absent"}, cores ${navigator.hardwareConcurrency}` });
+  armSelfTest(world, layout.width, layout.floor);
+}
+
+void boot();

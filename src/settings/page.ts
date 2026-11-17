@@ -1,0 +1,187 @@
+// The settings window. Every control writes straight to the shared
+// preferences; the overlay picks the change up immediately.
+import { invoke } from "@tauri-apps/api/core";
+import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
+import { ACTIONS, DEFAULTS, settings, update, watch, type Action, type Settings } from "./schema";
+import { readStats, STATS, type Stat } from "./stats";
+
+const app = document.getElementById("app")!;
+
+type Flag = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings];
+type Amount = { [K in keyof Settings]: Settings[K] extends number ? K : never }[keyof Settings];
+
+/** Controls re-read their value from the preferences when asked. */
+const refreshers: (() => void)[] = [];
+
+/** Create an element, set some of its properties, and add children. The
+ *  properties are loosely typed: spelling out every element's own type
+ *  makes the compiler give up. */
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...children: (Node | string)[]) {
+  const node = document.createElement(tag);
+  Object.assign(node, props);
+  node.append(...children);
+  return node;
+}
+
+function row(label: string, hint: string, control: Node) {
+  const text = el("span", {}, label);
+  if (hint) text.append(el("small", {}, hint));
+  return el("div", { className: "row" }, text, control);
+}
+
+function toggle(key: Flag, label: string, hint = "") {
+  const box = el("input", { type: "checkbox" });
+  box.addEventListener("change", () => update({ [key]: box.checked }));
+  refreshers.push(() => (box.checked = settings[key]));
+  return row(label, hint, box);
+}
+
+function slider(key: Amount, label: string, min: number, max: number, step: number, show: (v: number) => string, hint = "") {
+  const input = el("input", { type: "range", min: String(min), max: String(max), step: String(step) });
+  const out = el("output");
+  input.addEventListener("input", () => update({ [key]: Number(input.value) }));
+  refreshers.push(() => {
+    input.value = String(settings[key]);
+    out.textContent = show(settings[key]);
+  });
+  return row(label, hint, el("span", {}, input, out));
+}
+
+const times = (v: number) => `${v.toFixed(1)}×`;
+const percent = (v: number) => `${Math.round(v * 100)}%`;
+
+// --- shortcuts ---------------------------------------------------------------
+const ACTION_LABEL: Record<Action, string> = {
+  summon: "캔 소환 (누르고 있으면 연속)",
+  fizzy: "흔들어진 캔 소환",
+  drain: "배수구 마개 뽑기 / 끼우기",
+  clear: "전체 청소",
+  panic: "숨기기 / 보이기",
+};
+const SYMBOL: Record<string, string> = { Control: "⌃", Alt: "⌥", Shift: "⇧", Super: "⌘" };
+const pretty = (keys: string) =>
+  keys ? keys.split("+").map((k) => SYMBOL[k] ?? k.replace(/^Key|^Digit/, "")).join(" ") : "없음";
+
+const problems = new Map<Action, HTMLElement>();
+
+/** Hand the bindings to the app and show which ones it could not take. */
+async function applyShortcuts() {
+  const failed = await invoke<Record<string, string>>("set_shortcuts", { shortcuts: settings.shortcuts });
+  for (const action of ACTIONS) {
+    const note = problems.get(action)!;
+    note.textContent = failed[action] ? `등록 실패: ${failed[action]}` : "";
+  }
+}
+
+function shortcut(action: Action) {
+  const button = el("button", { className: "keys" });
+  const note = el("small", { className: "bad" });
+  problems.set(action, note);
+  let recording = false;
+  const show = () => {
+    button.textContent = recording ? "키를 누르세요…" : pretty(settings.shortcuts[action]);
+    button.classList.toggle("recording", recording);
+  };
+  button.addEventListener("click", () => {
+    recording = !recording;
+    show();
+  });
+  button.addEventListener("keydown", (e) => {
+    if (!recording) return;
+    e.preventDefault();
+    if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
+    recording = false;
+    // Escape cancels; Backspace removes the binding.
+    if (e.code !== "Escape") {
+      const mods = [e.ctrlKey && "Control", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Super"].filter(Boolean);
+      const keys = e.code === "Backspace" ? "" : [...mods, e.code].join("+");
+      update({ shortcuts: { ...settings.shortcuts, [action]: keys } });
+      void applyShortcuts();
+    }
+    show();
+  });
+  button.addEventListener("blur", () => {
+    recording = false;
+    show();
+  });
+  refreshers.push(show);
+  const text = el("span", {}, ACTION_LABEL[action], note);
+  return el("div", { className: "row" }, text, button);
+}
+
+// --- statistics --------------------------------------------------------------
+const STAT_LABEL: Record<Stat, string> = {
+  summoned: "소환한 캔", opened: "딴 캔", burst: "터뜨린 캔", crushed: "찌그러뜨린 캔", binned: "버린 캔", slaps: "때린 횟수",
+};
+const statsBody = el("tbody");
+function showStats() {
+  const stats = readStats();
+  statsBody.replaceChildren(
+    ...STATS.map((s) => el("tr", {}, el("td", {}, STAT_LABEL[s]), el("td", {}, String(stats.today[s])), el("td", {}, String(stats.total[s])))),
+  );
+}
+
+// --- page --------------------------------------------------------------------
+const slap = el("select", {},
+  el("option", { value: "high" }, "높음 (살짝 쳐도)"), el("option", { value: "mid" }, "중간"),
+  el("option", { value: "low" }, "낮음 (세게 쳐야)"), el("option", { value: "off" }, "끔"));
+slap.addEventListener("change", () => update({ slapLevel: slap.value as Settings["slapLevel"] }));
+refreshers.push(() => (slap.value = settings.slapLevel));
+
+const reset = el("button", {}, "기본값으로 되돌리기");
+reset.addEventListener("click", () => {
+  update(structuredClone(DEFAULTS));
+  void applyShortcuts();
+});
+
+// Launch at login is kept by the system, not in the preferences.
+const autostart = el("input", { type: "checkbox" });
+autostart.addEventListener("change", async () => {
+  try {
+    await (autostart.checked ? enable() : disable());
+  } finally {
+    autostart.checked = await isEnabled();
+  }
+});
+void isEnabled().then((on) => (autostart.checked = on));
+
+app.append(
+  el("h2", {}, "일반"),
+  row("로그인할 때 자동으로 실행", "", autostart),
+
+  el("h2", {}, "입력"),
+  toggle("shakeSummon", "커서 흔들어 소환", "커서를 좌우로 빠르게 흔들면 캔이 나옵니다"),
+  row("때리기 민감도", "타이핑에 반응하면 낮추세요", slap),
+  toggle("haptics", "트랙패드 진동"),
+
+  el("h2", {}, "기기 움직임"),
+  toggle("tilt", "기울이면 쏠림", "맥북을 좌우로 기울이면 중력이 따라 기웁니다"),
+  toggle("tiltFlip", "기울기 방향 반대로", "반대쪽으로 쏠릴 때 켜세요"),
+  toggle("deviceJolt", "때리면 들썩임"),
+  toggle("spaceInertia", "데스크톱 전환 때 쏠림"),
+
+  el("h2", {}, "물리"),
+  slider("gravity", "중력", 0.2, 2, 0.1, times),
+  slider("burstPower", "터질 때 날아가는 힘", 0.3, 2.5, 0.1, times),
+  toggle("windowLedges", "창 위에 쌓이기", "창 모드로 떠 있는 창의 윗변에 캔과 음료가 얹힙니다"),
+  slider("maxCans", "최대 캔 수", 20, 400, 10, (v) => `${v}개`, "넘으면 오래된 캔부터 사라집니다"),
+
+  el("h2", {}, "음료"),
+  slider("drinkVolume", "캔 하나의 음료 양", 1, 10, 0.5, times, "캔 크기 대비 몇 배가 나오는지"),
+  toggle("evaporation", "음료 증발", "시간이 지나면 서서히 사라집니다"),
+
+  el("h2", {}, "소리"),
+  slider("volume", "음량", 0, 1, 0.05, percent),
+
+  el("h2", {}, "단축키"),
+  ...ACTIONS.map(shortcut),
+  el("div", { className: "row" }, el("span", {}, el("small", {}, "버튼을 누르고 새 조합을 입력하세요. Esc 취소, Backspace 해제.")), reset),
+
+  el("h2", {}, "통계"),
+  el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "오늘"), el("th", {}, "누적"))), statsBody),
+);
+
+watch(() => refreshers.forEach((r) => r()));
+showStats();
+setInterval(showStats, 2000);
+void applyShortcuts();

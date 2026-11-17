@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <title>Screen Pop</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
+        user-select: none; -webkit-user-select: none; overscroll-behavior: none; }
+      canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+      #hud { position: fixed; left: 16px; top: 48px; width: 380px; padding: 10px 12px;
+        font: 12px/1.5 ui-monospace, Menlo, monospace; color: #e8ffe8;
+        background: rgba(10, 20, 10, 0.86); border: 1px solid #3c6; border-radius: 8px; }
+      #hud h1 { font-size: 12px; margin: 0 0 6px; color: #7f7; }
+      #hud table { border-collapse: collapse; width: 100%; }
+      #hud td { padding: 1px 4px; vertical-align: top; }
+      #hud td:first-child { color: #9c9; white-space: nowrap; }
+      #hud button { font: inherit; margin: 6px 4px 0 0; }
+      /* Bathtub drain: a hole in the floor, a rubber stopper that is dragged
+         out of it and back, and a whirlpool over the hole while it runs. */
+      #drain { position: fixed; width: 72px; height: 10px; border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+        background: #050607; box-shadow: 0 0 0 2px rgba(255,255,255,.35); pointer-events: none; }
+      #stopper { position: fixed; width: 60px; height: 24px; border-radius: 9px 9px 5px 5px; cursor: grab;
+        background: linear-gradient(#646b74, #2a2e33); border: 1px solid rgba(255,255,255,.35);
+        box-shadow: 0 2px 6px rgba(0,0,0,.4); }
+      #stopper::after { content: ""; position: absolute; left: 50%; top: -13px; width: 15px; height: 13px;
+        margin-left: -9px; border: 2.5px solid #cfd4d9; border-radius: 50%; }
+      #stopper.settling { transition: left .22s ease-out, top .22s ease-in; }
+      #stopper.held { cursor: grabbing; }
+      #vortex { position: fixed; pointer-events: none; transform: scaleY(.3); opacity: .75; }
+      #vortex i { position: absolute; inset: 0; border-radius: 50%; animation: swirl .9s linear infinite;
+        background: repeating-conic-gradient(from 0deg, rgba(255,255,255,.75) 0 14deg, rgba(255,255,255,0) 14deg 60deg);
+        -webkit-mask: radial-gradient(circle, transparent 12%, #000 16%, #000 62%, transparent 70%);
+        mask: radial-gradient(circle, transparent 12%, #000 16%, #000 62%, transparent 70%); }
+      @keyframes swirl { to { transform: rotate(360deg); } }
+      #guide { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 430px;
+        padding: 18px 22px; color: #f2f2f2; background: rgba(18, 20, 22, 0.94); border-radius: 14px;
+        border: 1px solid rgba(255,255,255,.18); font: 14px/1.55 -apple-system, sans-serif;
+        box-shadow: 0 18px 50px rgba(0,0,0,.45); }
+      #guide h1 { font-size: 17px; margin: 0 0 10px; }
+      #guide dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; margin: 0 0 14px; }
+      #guide dt { color: #9fe870; font-weight: 600; white-space: nowrap; }
+      #guide dd { margin: 0; }
+      #guide p { margin: 0 0 12px; color: #b8bcc0; font-size: 12.5px; }
+      #guide button { font: 600 14px -apple-system, sans-serif; padding: 7px 18px; border-radius: 8px;
+        border: 0; background: #9fe870; color: #10220a; cursor: pointer; }
+      [hidden] { display: none !important; }
+      .ok { color: #7f7; } .bad { color: #f77; } .unk { color: #fc6; }
+    </style>
+  </head>
+  <body>
+    <canvas id="stage"></canvas>
+    <div id="drain"></div>
+    <div id="vortex" hidden><i></i></div>
+    <div id="stopper" title="배수구 마개 — 끌어서 뽑기"></div>
+    <div id="hud" hidden></div>
+    <div id="guide" hidden>
+      <h1>Screen Pop 사용법</h1>
+      <dl>
+        <dt>소환</dt><dd>커서를 좌우로 빠르게 흔들기, 또는 <kbd>⌃⌥E</kbd> (누르고 있으면 연속)</dd>
+        <dt>잡기 · 던지기</dt><dd>캔을 클릭한 채 끌고, 놓으면 던져집니다</dd>
+        <dt>부풀리기</dt><dd>캔을 잡고 세게 흔들면 빨갛게 부풉니다</dd>
+        <dt>따기</dt><dd>캔 위에서 두 손가락 탭. 부푼 캔은 터져서 날아다닙니다</dd>
+        <dt>붓기</dt><dd>딴 캔의 아래쪽을 잡아 뒤집기</dd>
+        <dt>찌그러뜨리기</dt><dd>빈 캔을 꾹 누르기(포스 클릭) 또는 더블클릭</dd>
+        <dt>버리기</dt><dd>찌그러뜨린 캔을 화면 위로 높이 던지기 (안 찌그러진 캔은 다시 떨어집니다)</dd>
+        <dt>음료 빼기</dt><dd>바닥 가운데 배수구 마개를 끌어서 뽑기 · 다시 끌어다 끼우기 (<kbd>⌃⌥D</kbd>)</dd>
+        <dt>치우기</dt><dd>세 손가락으로 좌우로 문지르기, 전부는 <kbd>⌃⌥C</kbd></dd>
+        <dt>때리기</dt><dd>맥북을 손바닥으로 치면 캔이 떨어집니다</dd>
+        <dt>기울이기</dt><dd>맥북을 기울이면 캔과 음료가 쏠립니다</dd>
+        <dt>숨기기</dt><dd><kbd>⌃⌥H</kbd> — 화면 공유나 발표 전에</dd>
+      </dl>
+      <p>설정과 이 안내는 메뉴 막대의 🥤 아이콘에 있습니다.</p>
+      <button id="guide-close">시작하기</button>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

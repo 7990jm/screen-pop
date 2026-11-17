@@ -1,0 +1,64 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { World } from "../world/World";
+
+/** Click-drag to hold a can by the point that was clicked; letting go throws
+ *  it with whatever velocity the hand gave it. Shaking it while held builds
+ *  pressure (see World). */
+export function attachPointer(target: HTMLElement, world: World) {
+  let holding = false;
+  let heldId: number | null = null;
+  let down = { x: 0, y: 0 };
+  // Once the cursor has travelled this far the press is a drag, and pressing
+  // harder no longer crushes.
+  const DRAG_SLOP = 4;
+  let dragging = false;
+
+  target.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const pick = world.pick(e.clientX, e.clientY);
+    if (!pick) return;
+    holding = true;
+    heldId = pick.id;
+    down = { x: e.clientX, y: e.clientY };
+    dragging = false;
+    // Keep the overlay interactive even if the cursor outruns the can.
+    void invoke("set_drag_lock", { locked: true });
+    world.grab(pick, e.clientX, e.clientY);
+  });
+
+  // Two-finger tap (right click) cracks the tab.
+  target.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    world.openAt(e.clientX, e.clientY);
+  });
+
+  // Force click: pressing harder on an empty can crushes it further. The
+  // trackpad reports 1 at a normal click and about 3 at full force.
+  addEventListener("webkitmouseforcewillbegin", (e) => e.preventDefault());
+  addEventListener("webkitmouseforcechanged", (e) => {
+    if (!holding || dragging || heldId === null) return;
+    const force = (e as MouseEvent & { webkitForce?: number }).webkitForce ?? 0;
+    if (force > 1.3) world.crush(heldId, (force - 1) / 2);
+  });
+  // Without a force trackpad, each double-click crushes one notch.
+  target.addEventListener("dblclick", (e) => {
+    const pick = world.pick(e.clientX, e.clientY);
+    if (pick) world.crushStep(pick.id);
+  });
+
+  addEventListener("mousemove", (e) => {
+    if (!holding) return;
+    if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > DRAG_SLOP) dragging = true;
+    world.drag(e.clientX, e.clientY);
+  });
+
+  const drop = () => {
+    if (!holding) return;
+    holding = false;
+    heldId = null;
+    world.release();
+    void invoke("set_drag_lock", { locked: false });
+  };
+  addEventListener("mouseup", drop);
+  addEventListener("blur", drop);
+}

@@ -1,0 +1,15 @@
+[package]
+name = "screenpop-sensor-helper"
+version = "0.0.1"
+edition = "2021"
+description = "Privileged reader for the MacBook motion sensor. Does nothing else."
+
+[lib]
+name = "screenpop_sensor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "screenpop-sensor-helper"
+path = "src/main.rs"
+
+[dependencies]
