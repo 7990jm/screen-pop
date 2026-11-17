@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Screen Pop 물 시험 (LiquidFun)</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #1b2227; color: #dfe7ec; font: 13px -apple-system, "Apple SD Gothic Neo", sans-serif; overflow: hidden; }
+      canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; cursor: crosshair; }
+      #bar { position: fixed; left: 12px; top: 10px; right: 12px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; pointer-events: none; }
+      #bar > * { pointer-events: auto; }
+      button, select { font: inherit; color: inherit; background: #2a343b; border: 1px solid #44525b; border-radius: 4px; padding: 4px 10px; }
+      label { display: inline-flex; gap: 6px; align-items: center; }
+      #read { font-family: ui-monospace, Menlo, monospace; color: #9fb0ba; }
+      #help { position: fixed; left: 12px; bottom: 10px; color: #9fb0ba; }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="bar">
+      <button id="can">캔 추가</button>
+      <button id="pourCan">한 캔 붓기</button>
+      <button id="reset">비우기</button>
+      <label>입자 크기 <select id="size"><option value="5">큼 (10px)</option><option value="4" selected>중간 (8px)</option><option value="3">작음 (6px)</option></select></label>
+      <label><input id="tension" type="checkbox" checked /> 표면장력</label>
+      <label><input id="viscous" type="checkbox" /> 끈적임</label>
+      <label><input id="sensor" type="checkbox" checked /> 맥북 기울기 사용</label>
+      <label>기울기 <input id="tilt" type="range" min="-180" max="180" value="0" /></label>
+      <span id="read"></span>
+    </div>
+    <div id="help">빈 곳을 누르고 있으면 물이 나옵니다 · 캔은 끌어서 옮기고 던질 수 있습니다 · 엔진: LiquidFun (Box2D), WebAssembly</div>
+    <script type="module" src="/src/lab/main.ts"></script>
+  </body>
+</html>

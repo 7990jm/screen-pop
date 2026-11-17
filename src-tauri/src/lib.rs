@@ -29,7 +29,7 @@ fn diag(msg: String) {
 /// person watching. Only honoured during a scripted self-test run.
 #[tauri::command]
 fn save_shot(name: String, bytes: Vec<u8>) -> Result<String, String> {
-    if std::env::var_os("SCREENPOP_SELFTEST").is_none() {
+    if std::env::var_os("SCREENPOP_SELFTEST").is_none() && std::env::var_os("SCREENPOP_LAB").is_none() {
         return Err("only available during a self-test".into());
     }
     let safe: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
@@ -126,6 +126,25 @@ fn open_settings(app: &AppHandle) {
     }
 }
 
+/// A separate, ordinary window for trying out a candidate liquid engine.
+fn open_lab(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("lab") {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return;
+    }
+    let built = WebviewWindowBuilder::new(app, "lab", WebviewUrl::App("lab.html".into()))
+        .title("Screen Pop 물 시험 (LiquidFun)")
+        .inner_size(1200.0, 760.0)
+        .build();
+    match built {
+        Ok(win) => {
+            let _ = win.set_focus();
+        }
+        Err(e) => eprintln!("lab window: {e}"),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hit = Arc::new(clickthrough::HitState::default());
@@ -157,6 +176,11 @@ pub fn run() {
             multitouch::start(app.handle().clone());
             motion::start(app.handle().clone());
             windows::spawn(app.handle().clone());
+
+            // Open the liquid test window straight away (for trying engines).
+            if std::env::var_os("SCREENPOP_LAB").is_some() {
+                open_lab(app.handle());
+            }
 
             // Scripted check of a build with nobody at the trackpad.
             if std::env::var_os("SCREENPOP_SELFTEST").is_some() {
@@ -200,6 +224,7 @@ pub fn run() {
                     )?,
                     &PredefinedMenuItem::separator(app)?,
                     &item("hud", "검증 패널 (개발용)")?,
+                    &item("lab", "물 시험 화면 (LiquidFun)")?,
                     &item("quit", "종료")?,
                 ],
             )?;
@@ -213,6 +238,7 @@ pub fn run() {
                     "settings" => open_settings(app),
                     "panic" => toggle_panic(app),
                     "quit" => app.exit(0),
+                    "lab" => open_lab(app),
                     "hud" => {
                         let _ = app.emit("toggle-hud", ());
                     }

@@ -17,6 +17,6 @@ export default defineConfig({
   build: {
     target: "safari16",
     // Two pages: the overlay and the settings window.
-    rolldownOptions: { input: { main: "index.html", settings: "settings.html" } },
+    rolldownOptions: { input: { main: "index.html", settings: "settings.html", lab: "lab.html" } },
   },
 });

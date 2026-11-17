@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Overlay and settings windows","local":true,"windows":["overlay","overlay-*","settings"],"permissions":["core:default","autostart:allow-enable","autostart:allow-disable","autostart:allow-is-enabled"]}}
+{"default":{"identifier":"default","description":"Overlay and settings windows","local":true,"windows":["overlay","overlay-*","settings","lab"],"permissions":["core:default","autostart:allow-enable","autostart:allow-disable","autostart:allow-is-enabled"]}}
