@@ -220,12 +220,12 @@ async function boot() {
     clearInterval(gurgling);
     drainSound.stop();
     if (!open) return;
-    // The rush lasts as long as there is liquid going down, and ends in a
-    // slurp when the last of it has gone.
+    // The drain sound (if one has been supplied) lasts as long as there is
+    // liquid going down.
     let flowing = false;
     const follow = () => {
       if (world.wet && !flowing) drainSound.start();
-      if (!world.wet && flowing) drainSound.stop(true);
+      if (!world.wet && flowing) drainSound.stop();
       flowing = world.wet;
     };
     follow();

@@ -97,7 +97,7 @@ const DRAIN_PULL = 5200;
 const DRAIN_FUNNEL = 300;
 /** Pull (px/s²) on liquid lying on the floor anywhere else, so that the
  *  last thin film also finds its way out. */
-const DRAIN_FILM_PULL = 1300;
+const DRAIN_FILM_PULL = 2200;
 /** How fast the settled base level sinks while the drain is open, px/s. */
 const DRAIN_BASE = 45;
 
@@ -549,7 +549,7 @@ export class Fluid {
         this.vy[i] += height * pull;
       }
       // Further off, liquid low down is drawn along the floor toward the hole.
-      const along = off < DRAIN_REACH && height < DRAIN_REACH * 0.4 ? 1500 * (1 - off / DRAIN_REACH) : 0;
+      const along = off < DRAIN_REACH && height < DRAIN_REACH * 0.4 ? 3200 * (1 - off / DRAIN_REACH) : 0;
       const film = height < SPACING * 2 ? DRAIN_FILM_PULL : 0;
       if (along > 0 || film > 0) {
         this.vx[i] += Math.sign(dx) * Math.max(along, film) * dt;
@@ -616,8 +616,9 @@ export class Fluid {
     info[F_RGB + 2] = this.baseTint[2];
     info[F_LOAD] = this.load;
     const hole = this.drain;
-    // Read just beside the hole: the column over it is being emptied.
-    const over = hole === null || count === 0 ? this.floor : Math.min(this.surface(hole - 40), this.surface(hole + 40));
+    // Read a little way to either side: right over the hole the liquid is
+    // being pulled down and away.
+    const over = hole === null || count === 0 ? this.floor : Math.min(this.surface(hole - 110), this.surface(hole + 110));
     info[F_FUNNEL] = over < this.bed - 1 ? over : -1;
     info[F_COUNT] = count;
   }

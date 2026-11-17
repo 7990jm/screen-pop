@@ -59,64 +59,48 @@ export const sfx = {
   thud: () => noise(0.08, 500, 120, 0.25, "lowpass"),
 };
 
-/** The sound of liquid running down the drain: one continuous rush of
- *  filtered noise that swells in, wavers slowly like water circling a
- *  plughole, and ends in a short slurp. (Repeated short bursts sounded like
- *  gunfire.) */
+/** The sound of liquid running down the drain. There is no synthesised
+ *  version: it plays `sounds/drain.mp3` on a loop if that file has been
+ *  supplied, and is silent otherwise. */
 export const drainSound = (() => {
-  let running: { source: AudioBufferSourceNode; wobble: OscillatorNode; amp: GainNode; filter: BiquadFilterNode } | null = null;
+  let sample: AudioBuffer | null = null;
+  let playing: { source: AudioBufferSourceNode; amp: GainNode } | null = null;
+  const load = async () => {
+    const ac = audio();
+    if (!ac) return;
+    try {
+      const response = await fetch("/sounds/drain.mp3");
+      // A missing file comes back as the app's own page, not as audio.
+      if (!response.ok || !(response.headers.get("content-type") ?? "").startsWith("audio")) return;
+      sample = await ac.decodeAudioData(await response.arrayBuffer());
+    } catch {
+      // No usable file: stay silent.
+    }
+  };
+  void load();
   return {
     start() {
       const ac = audio();
-      if (running || !ac || ac.state !== "running" || settings.volume <= 0) return;
-      const buffer = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
-      const data = buffer.getChannelData(0);
-      // Brown-ish noise: each sample drifts from the last, for a low rush
-      // rather than a hiss.
-      let last = 0;
-      for (let i = 0; i < data.length; i++) {
-        last = (last + (Math.random() * 2 - 1) * 0.06) * 0.985;
-        data[i] = last * 6;
-      }
+      if (playing || !sample || !ac || ac.state !== "running" || settings.volume <= 0) return;
       const source = ac.createBufferSource();
-      source.buffer = buffer;
+      source.buffer = sample;
       source.loop = true;
-      const filter = ac.createBiquadFilter();
-      filter.type = "bandpass";
-      filter.frequency.value = 420;
-      filter.Q.value = 0.9;
-      // A slow wobble of the filter is the swirl.
-      const wobble = ac.createOscillator();
-      wobble.frequency.value = 2.3;
-      const depth = ac.createGain();
-      depth.gain.value = 150;
-      wobble.connect(depth).connect(filter.frequency);
       const amp = ac.createGain();
       amp.gain.setValueAtTime(0.0001, ac.currentTime);
-      amp.gain.exponentialRampToValueAtTime(0.5 * settings.volume, ac.currentTime + 0.5);
-      source.connect(filter).connect(amp).connect(ac.destination);
+      amp.gain.exponentialRampToValueAtTime(settings.volume, ac.currentTime + 0.3);
+      source.connect(amp).connect(ac.destination);
       source.start();
-      wobble.start();
-      running = { source, wobble, amp, filter };
+      playing = { source, amp };
     },
-    /** Fade out; with `slurp`, finish on the last gulp going down. */
-    stop(slurp = false) {
+    stop() {
       const ac = audio();
-      if (!running || !ac) return;
-      const { source, wobble, amp, filter } = running;
-      running = null;
-      const end = ac.currentTime + (slurp ? 0.7 : 0.3);
-      if (slurp) {
-        filter.frequency.cancelScheduledValues(ac.currentTime);
-        filter.frequency.setValueAtTime(filter.frequency.value, ac.currentTime);
-        filter.frequency.exponentialRampToValueAtTime(1100, ac.currentTime + 0.45);
-        filter.Q.setValueAtTime(4, ac.currentTime);
-      }
+      if (!playing || !ac) return;
+      const { source, amp } = playing;
+      playing = null;
       amp.gain.cancelScheduledValues(ac.currentTime);
       amp.gain.setValueAtTime(Math.max(0.0001, amp.gain.value), ac.currentTime);
-      amp.gain.exponentialRampToValueAtTime(0.0001, end);
-      source.stop(end + 0.05);
-      wobble.stop(end + 0.05);
+      amp.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.4);
+      source.stop(ac.currentTime + 0.45);
     },
   };
 })();
