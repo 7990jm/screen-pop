@@ -88,13 +88,13 @@ const REST_DENSITY = (() => {
 
 /** Half-width of the drain hole, and how far along the floor it draws
  *  liquid toward itself. */
-const DRAIN_MOUTH = 26;
+const DRAIN_MOUTH = 40;
 const DRAIN_REACH = 700;
 /** Pull (px/s²) on liquid right at an open drain, straight toward the hole.
  *  It fades to nothing at DRAIN_FUNNEL pixels away. Pulling down as well as
  *  in is what drags the surface into a funnel over the hole. */
-const DRAIN_PULL = 5200;
-const DRAIN_FUNNEL = 300;
+const DRAIN_PULL = 8000;
+const DRAIN_FUNNEL = 420;
 /** Pull (px/s²) on liquid lying on the floor anywhere else, so that the
  *  last thin film also finds its way out. */
 const DRAIN_FILM_PULL = 2200;
@@ -616,9 +616,11 @@ export class Fluid {
     info[F_RGB + 2] = this.baseTint[2];
     info[F_LOAD] = this.load;
     const hole = this.drain;
-    // Read a little way to either side: right over the hole the liquid is
-    // being pulled down and away.
-    const over = hole === null || count === 0 ? this.floor : Math.min(this.surface(hole - 110), this.surface(hole + 110));
+    // The highest the liquid stands anywhere near the hole: right over it
+    // the surface is pulled down and may be dry.
+    let over = this.floor;
+    if (hole !== null && count > 0)
+      for (let off = -360; off <= 360; off += COLUMN) over = Math.min(over, this.surface(hole + off));
     info[F_FUNNEL] = over < this.bed - 1 ? over : -1;
     info[F_COUNT] = count;
   }

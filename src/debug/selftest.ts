@@ -196,8 +196,8 @@ export function armSelfTest(world: World, width: number, floor: number) {
     mouse("mouseup", sx + 140, sy - 100);
     await wait(1800);
     say(`stopper dragged out: whirlpool ${vortex.hidden ? "hidden" : `shown, ${vortex.style.width} wide`}, draining=${world.wet}`);
-    await wait(7000);
-    say(`after draining by drag: wet=${world.wet}`);
+    await wait(11000);
+    say(`after draining by drag: wet=${world.wet} liquid=${world.liquid.particles}`);
     const out = stopper.getBoundingClientRect();
     mouse("mousedown", out.x + out.width / 2, out.y + out.height / 2, stopper);
     mouse("mousemove", sx, sy);

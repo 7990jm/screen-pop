@@ -278,12 +278,13 @@ async function boot() {
   setInterval(() => {
     const surface = world.liquid.funnel;
     const depth = unplugged && surface >= 0 ? hole().y - surface : 0;
-    vortex.hidden = depth < 16;
+    vortex.hidden = depth < 5;
     if (vortex.hidden) return;
-    const size = Math.min(240, Math.max(70, depth * 1.7));
+    const size = Math.min(240, Math.max(80, depth * 1.7));
     vortex.style.width = vortex.style.height = `${size}px`;
     vortex.style.left = `${hole().x - size / 2}px`;
-    vortex.style.top = `${surface - size / 2 + size * 0.1}px`;
+    // It sits in the dip over the hole, a little below the level around it.
+    vortex.style.top = `${Math.min(hole().y - size * 0.2, surface + depth * 0.35) - size / 2}px`;
   }, 50);
 
   world.onBinned = () => bump("binned");

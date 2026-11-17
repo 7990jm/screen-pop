@@ -253,6 +253,16 @@ describe("Sim", () => {
     expect(cans()[0].y).toBeGreaterThan(FLOOR - CAN_H);
   });
 
+  it("empties a deep pool through the plug hole in reasonable time", () => {
+    const { sim, run, pour, particles } = make();
+    pour(4, 500, 220, 16);
+    run(4);
+    const before = particles();
+    sim.handle({ type: "plug", open: true, x: 900 });
+    run(12);
+    expect(particles()).toBeLessThan(before * 0.03);
+  });
+
   it("drains liquid through the plug hole", () => {
     const { sim, run, pour, particles } = make();
     pour(100, 600, 60, 10);

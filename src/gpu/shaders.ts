@@ -161,9 +161,9 @@ fn updateGrid(@builtin(global_invocation_id) id: vec3u) {
   if (U.d.z > 0.5) {
     let to = U.d.xy - at;
     let away = length(to);
-    if (away < 60.0 && away > 0.5) { v += to / away * 0.5 * (1.0 - away / 60.0) * DT; }
+    if (away < 90.0 && away > 0.5) { v += to / away * 0.9 * (1.0 - away / 90.0) * DT; }
     // The film lying on the floor further off is drawn along it too.
-    if (f32(y) >= U.a.w - 4.0) { v.x += sign(to.x) * 0.12 * DT; }
+    if (f32(y) >= U.a.w - 5.0) { v.x += sign(to.x) * 0.35 * DT; }
   }
 
   // Cans: liquid cannot move inside one.
@@ -225,7 +225,7 @@ fn gather(@builtin(global_invocation_id) id: vec3u) {
   p.pos = clamp(p.pos + v * DT, vec2f(1.5, 1.5), vec2f(U.a.x - 1.5, U.a.w - 0.5));
 
   // Down the drain, or cleared away.
-  if (U.d.z > 0.5 && distance(p.pos, U.d.xy) < 5.0) { p.mass = 0.0; }
+  if (U.d.z > 0.5 && distance(p.pos, U.d.xy) < 8.0) { p.mass = 0.0; }
   if (U.d.w > 0.0 && hash(id.x * 2654435761u + u32(U.e.x)) < U.d.w) { p.mass = 0.0; }
   P[id.x] = p;
 }

@@ -246,7 +246,8 @@ export class World {
       // the middle of the floor, where the drain is.
       const d = this.gpu.depths;
       const mid = Math.floor(d.length / 2);
-      const beside = Math.max(d[Math.max(0, mid - 8)] ?? 0, d[Math.min(d.length - 1, mid + 8)] ?? 0);
+      let beside = 0;
+      for (let c = Math.max(0, mid - 72); c <= Math.min(d.length - 1, mid + 72); c++) beside = Math.max(beside, d[c]);
       return { particles: this.gpu.count, base: 0, load: this.fluidInfo[5], funnel: beside > 1 ? this.bounds.floor - beside : -1 };
     }
     return { particles: this.fluidInfo[0], base: this.fluidInfo[1], load: this.fluidInfo[5], funnel: this.fluidInfo[6] };
