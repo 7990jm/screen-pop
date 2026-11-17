@@ -30,6 +30,11 @@ const OPACITY = 0.88;
  *  are added up off-screen, and wherever the sum is high enough is liquid.
  *  That turns a cloud of points into a continuous surface with a shaded,
  *  foamy edge. */
+/** Particles faster than this (px/s) count as the liquid being stirred. */
+const FIZZ_STIR_SPEED = 140;
+/** Seconds for undisturbed liquid to lose most of its fizz. */
+const FIZZ_FADE = 9;
+
 export class Liquid {
   private readonly blobs = new THREE.Scene();
   private readonly screen = new THREE.Scene();
@@ -55,6 +60,13 @@ export class Liquid {
   private readonly baseMaterial: THREE.ShaderMaterial;
   private readonly pointMaterial: THREE.ShaderMaterial;
   private readonly composite: THREE.ShaderMaterial;
+  private fizz = 0;
+  private fizzAt = 0;
+  private fizzCount = 0;
+  /** Whether bubbles are still rising, so frames must keep coming. */
+  get fizzing() {
+    return this.fizz > 0.02;
+  }
   /** True when there is anything to draw. */
   visible = false;
 
@@ -116,13 +128,38 @@ export class Liquid {
 
     this.composite = new THREE.ShaderMaterial({
       transparent: true, depthTest: false, depthWrite: false, premultipliedAlpha: true,
-      uniforms: { map: { value: this.target.texture }, texel: { value: new THREE.Vector2(1, 1) } },
+      uniforms: {
+        map: { value: this.target.texture }, texel: { value: new THREE.Vector2(1, 1) },
+        time: { value: 0 }, fizz: { value: 0 }, px: { value: 1 },
+      },
       vertexShader: `
         varying vec2 vUv;
         void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
       fragmentShader: `
         uniform sampler2D map;
         uniform vec2 texel;
+        uniform float time;
+        uniform float fizz;
+        /** Target pixels per screen pixel. */
+        uniform float px;
+        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        /** One layer of rising bubbles: columns \`cell.x\` wide, a bubble
+         *  every \`cell.y\` up each column, each column at its own speed. */
+        float bubbles(vec2 p, vec2 cell, float speed, float radius) {
+          float column = floor(p.x / cell.x);
+          float rise = speed * (0.6 + 0.8 * hash(vec2(column, 3.0)));
+          float y = p.y - time * rise + hash(vec2(column, 7.0)) * cell.y;
+          float row = floor(y / cell.y);
+          vec2 id = vec2(column, row);
+          // Only some cells hold a bubble, more of them the fizzier it is.
+          if (hash(id + 11.0) > fizz * 0.75) return 0.0;
+          float wobble = sin(time * 3.0 + hash(id) * 6.28) * cell.x * 0.12;
+          vec2 centre = vec2((column + 0.25 + 0.5 * hash(id + 5.0)) * cell.x + wobble, (row + 0.5) * cell.y);
+          float r = radius * (0.6 + 0.8 * hash(id + 2.0));
+          float d = length(vec2(p.x, y) - centre);
+          // A bright rim with a faint fill reads as a bubble, not a dot.
+          return smoothstep(r, r - 0.9, d) * (0.35 + 0.65 * smoothstep(r - 1.6, r - 0.4, d));
+        }
         varying vec2 vUv;
         const float T = ${THRESHOLD.toFixed(3)};
         void main() {
@@ -143,6 +180,17 @@ export class Liquid {
           // washed whole pools out to grey.)
           float edge = 1.0 - smoothstep(T, T + 0.035, w);
           col = mix(col * 0.92, vec3(1.0), edge * 0.3) + shine * 0.5;
+          if (fizz > 0.01) {
+            vec2 p = vUv / texel / px;
+            // Carbonation: two sizes of bubble rising through the liquid…
+            float b = bubbles(p, vec2(15.0, 46.0), 55.0, 2.1) + bubbles(p + 37.0, vec2(23.0, 71.0), 80.0, 3.0);
+            col = mix(col, vec3(1.0), min(1.0, b) * 0.55 * inside);
+            // …and a frothy head where the surface faces up.
+            float top = clamp((d - u) * 30.0, 0.0, 1.0);
+            float head = (1.0 - smoothstep(T, T + 0.11, w)) * top * fizz;
+            float froth = 0.55 + 0.45 * hash(floor(p / 3.0) + floor(time * 6.0));
+            col = mix(col, vec3(1.0), head * froth * 0.75);
+          }
           float a = inside * ${OPACITY.toFixed(2)};
           gl_FragColor = vec4(col * a, a);
         }`,
@@ -192,17 +240,20 @@ export class Liquid {
     for (const t of [this.target, this.scratch, ...this.history]) t.setSize(w, h);
     this.pointMaterial.uniforms.size.value = BLOB_RADIUS * 2 * scale;
     this.composite.uniforms.texel.value.set(1 / this.target.width, 1 / this.target.height);
+    this.composite.uniforms.px.value = scale;
   }
 
   /** Copy the simulation's readout. Positions arrive in y-down pixels. */
   sync(fluid: Float32Array, info: Float32Array, width: number, floor: number, screenH: number) {
     const count = info[F_COUNT];
     const { positions, tints, weights } = this;
+    let moving = 0;
     for (let i = 0; i < count; i++) {
       const o = i * FLUID_STRIDE;
       let bx = fluid[o + 2] * SMEAR_TIME;
       let by = fluid[o + 3] * SMEAR_TIME;
       const length = Math.sqrt(bx * bx + by * by);
+      if (length > SMEAR_TIME * FIZZ_STIR_SPEED) moving++;
       if (length > SMEAR_MAX) {
         bx *= SMEAR_MAX / length;
         by *= SMEAR_MAX / length;
@@ -232,6 +283,19 @@ export class Liquid {
     this.base.scale.set(width, top, 1);
     this.base.position.set(width / 2, screenH - floor + top / 2, 0);
     (this.baseMaterial.uniforms.tint.value as THREE.Color).setRGB(info[F_RGB], info[F_RGB + 1], info[F_RGB + 2]);
+    // Carbonation: liquid that has just been poured or is being stirred
+    // fizzes; left alone it goes flat over a few seconds and the bubbles
+    // (and the redraws they need) stop.
+    const now = performance.now() / 1000;
+    const dt = Math.min(0.1, now - this.fizzAt);
+    this.fizzAt = now;
+    const stirred = count > 0 ? Math.min(1, (moving / count) * 4) : 0;
+    const poured = count > this.fizzCount ? 1 : 0;
+    this.fizzCount = count;
+    this.fizz = Math.max(this.fizz * Math.exp(-dt / FIZZ_FADE), stirred, poured);
+    if (count === 0 && !this.base.visible) this.fizz = 0;
+    this.composite.uniforms.fizz.value = this.fizz;
+    this.composite.uniforms.time.value = now % 1000;
     this.visible = count > 0 || this.base.visible;
   }
 

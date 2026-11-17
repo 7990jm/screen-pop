@@ -130,15 +130,16 @@ describe("Sim", () => {
     sim.handle({ type: "release" });
     const [can] = cans();
     // It carries on the way the hand was going, at a reduced speed.
-    expect(can.vx).toBeGreaterThan(350);
+    expect(can.vx).toBeGreaterThan(250);
   });
 
-  it("throws a lightly flicked can much less far than a hard-thrown one", () => {
-    const flick = (pxPerFrame: number) => {
+  it("throws a short flick much less far than a long swing", () => {
+    const flick = (pxPerFrame: number, frames: number) => {
       const { sim, cans, run, spawn } = make();
       spawn(1, 300, 600);
       sim.handle({ type: "grab", id: 1, localX: 0, localY: 0, x: 300, y: 600 });
-      for (let i = 0; i < 12; i++) {
+      run(0.5);
+      for (let i = 1; i <= frames; i++) {
         sim.handle({ type: "drag", x: 300 + i * pxPerFrame, y: 600 });
         run(1 / 60);
       }
@@ -146,12 +147,15 @@ describe("Sim", () => {
       sim.handle({ type: "release" });
       return { held, thrown: cans()[0].vx };
     };
-    const light = flick(20);
-    const hard = flick(80);
-    // The light flick keeps under half its speed, the hard throw most of it.
-    expect(light.thrown / light.held).toBeLessThan(0.55);
-    expect(hard.thrown / hard.held).toBeGreaterThan(0.75);
-    expect(hard.thrown).toBeGreaterThan(light.thrown * 5);
+    // Same hand speed (3000 px/s): 150 px of travel against 900 px.
+    const short = flick(50, 3);
+    const long = flick(50, 18);
+    expect(short.thrown / short.held).toBeLessThan(0.35);
+    expect(long.thrown / long.held).toBeGreaterThan(0.42);
+    // A slow, long carry is not a throw either.
+    const carry = flick(8, 40);
+    expect(carry.thrown / carry.held).toBeLessThan(0.3);
+    expect(long.thrown).toBeGreaterThan(short.thrown * 2);
   });
 
   it("drops cans that leave the play area", () => {
@@ -291,6 +295,47 @@ describe("Sim", () => {
       // Lying on its side: the long axis is within about 15 degrees of level.
       expect(Math.abs(Math.cos(cans()[0].angle))).toBeLessThan(0.27);
     }
+  });
+
+  it("keeps cans on screen when gravity points up or sideways", () => {
+    for (const [gx, gy] of [[0, -DEFAULT_GRAVITY], [-DEFAULT_GRAVITY, 0]]) {
+      const { sim, cans, run, spawn } = make();
+      spawn(1, 600, 500);
+      run(1);
+      sim.handle({ type: "gravity", x: gx, y: gy });
+      run(4);
+      const [can] = cans();
+      expect(can.y).toBeGreaterThan(0);
+      expect(can.y).toBeLessThan(FLOOR);
+      expect(can.x).toBeGreaterThan(0);
+      expect(can.x).toBeLessThan(WIDTH);
+      if (gy < 0) expect(can.y).toBeLessThan(200);
+      else expect(can.x).toBeLessThan(200);
+    }
+  });
+
+  it("sends a floating can down the open drain with the liquid, but not a can on a dry floor", () => {
+    const wet = make();
+    wet.pour(4, 700, 220, 15);
+    wet.run(4);
+    wet.spawn(1, 1000, 640, 1.2);
+    wet.sim.handle({ type: "mass", id: 1, mass: EMPTY_MASS });
+    wet.run(3);
+    wet.sim.handle({ type: "plug", open: true, x: 900 });
+    let drained: number[] = [];
+    for (let i = 0; i < 240 && drained.length === 0; i++) {
+      wet.run(1 / 30);
+      drained = wet.sim.takeDrained();
+    }
+    expect(drained).toEqual([1]);
+
+    const dry = make();
+    dry.spawn(1, 930, 600, 1.2);
+    dry.sim.handle({ type: "mass", id: 1, mass: EMPTY_MASS });
+    dry.run(2);
+    dry.sim.handle({ type: "plug", open: true, x: 900 });
+    dry.run(3);
+    expect(dry.sim.takeDrained()).toEqual([]);
   });
 
   it("brings back a can thrown off the top of the screen", () => {

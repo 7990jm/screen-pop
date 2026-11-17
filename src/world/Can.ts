@@ -1,21 +1,27 @@
 // Rules for one can, independent of physics and drawing.
 //
 //   sealed ──open() while calm──▶ open ──(poured dry)──▶ empty ──crush()──▶ binned
-//      └──open() while swollen, or hit hard while swollen──▶ burst ──────┘
+//      └──open() while swollen, hit hard while swollen, or shaken on
+//         well past full──▶ burst ───────────────────────────────────────┘
 //
-// Shaking never bursts a can by itself: it only swells it. A burst can vents
-// its drink as a jet over the next moments (see World).
+// Shaking swells a can, whoever or whatever does the shaking. Shaken on past
+// full it strains, and past its limit it goes off by itself. A burst can
+// vents its drink as a jet over the next moments (see World).
 
 export type CanState = "sealed" | "open" | "empty" | "burst";
 
-/** Hand acceleration (px/s²) below this does not build pressure, so merely
- *  carrying a can around is safe. */
+/** Acceleration (px/s²) below this does not build pressure, so merely
+ *  carrying a can around, or letting it fall, is safe. */
 export const SHAKE_THRESHOLD = 30_000;
 /** Pressure gained per px/s² over the threshold per second. Tuned so about
  *  two and a half seconds of hard shaking swells a can fully. */
 export const SHAKE_GAIN = 7e-6;
 /** Pressure a sealed can loses per second while it is left alone. */
 export const PRESSURE_DECAY = 0.04;
+/** How far past full a can may be shaken (in the same units as pressure)
+ *  before it bursts by itself. A threshold well beyond full: it takes about
+ *  two more seconds of hard shaking. */
+export const STRAIN_LIMIT = 0.85;
 /** Share of a full can that pours out per second when fully inverted. */
 export const POUR_RATE = 0.8;
 /** Opening a can shaken past this sprays instead of just hissing. */
@@ -35,6 +41,8 @@ export class Can {
   fill = 1;
   /** Built-up fizz, 0 to 1. */
   pressure = 0;
+  /** How far past full it has been shaken; at STRAIN_LIMIT it bursts. */
+  strain = 0;
   /** How flattened, 0 to 1. Never goes back down. */
   crushed = 0;
 
@@ -42,15 +50,22 @@ export class Can {
     this.pressure = pressure;
   }
 
-  /** Feed the acceleration of the hand holding the can; it swells. */
-  shake(accel: number, dt: number) {
-    if (this.state !== "sealed") return;
-    this.pressure = Math.min(1, this.pressure + SHAKE_GAIN * Math.max(0, accel - SHAKE_THRESHOLD) * dt);
+  /** Feed how hard the can is being thrown about (px/s²), by a hand, by
+   *  other cans or by the laptop being shaken; it swells. Returns the power
+   *  it burst with if this pushed it past its limit, otherwise 0. */
+  shake(accel: number, dt: number): number {
+    if (this.state !== "sealed") return 0;
+    const gain = SHAKE_GAIN * Math.max(0, accel - SHAKE_THRESHOLD) * dt;
+    const room = 1 - this.pressure;
+    this.pressure = Math.min(1, this.pressure + gain);
+    this.strain += Math.max(0, gain - room);
+    return this.strain >= STRAIN_LIMIT ? this.goOff() : 0;
   }
 
   private goOff(): number {
     const power = this.pressure;
     this.pressure = 0;
+    this.strain = 0;
     this.state = "burst";
     this.crushed = BURST_DENT;
     return power;
@@ -64,7 +79,9 @@ export class Can {
 
   /** Let pressure bleed off while nobody is shaking the can. */
   rest(dt: number) {
-    if (this.state === "sealed") this.pressure = Math.max(0, this.pressure - PRESSURE_DECAY * dt);
+    if (this.state !== "sealed") return;
+    this.pressure = Math.max(0, this.pressure - PRESSURE_DECAY * dt);
+    this.strain = Math.max(0, this.strain - PRESSURE_DECAY * 2 * dt);
   }
 
   /** Crack the tab. Null if it was not sealed. Otherwise `burst` is the

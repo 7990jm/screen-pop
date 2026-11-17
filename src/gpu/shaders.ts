@@ -7,7 +7,9 @@
 // what lets a GPU run tens of times more particles than the CPU solver.
 //
 // Units inside the solver: lengths in grid cells, and a time unit chosen so
-// that the published constants (dt 0.2, gravity 0.3) apply unchanged.
+// that the published gravity constant (0.3) applies unchanged. The step is
+// half the published 0.2 so liquid may move twice as fast before it would
+// cross more than a cell a step; at the old limit falling liquid crawled.
 
 export const MAX_BOXES = 64;
 export const MAX_LEDGES = 32;
@@ -49,11 +51,11 @@ struct Uniforms {
 // Many particles add to the same cell at once, which only integers can do
 // atomically; values are stored as fixed point.
 const FP: f32 = 65536.0;
-const DT: f32 = 0.2;
+const DT: f32 = 0.1;
 const REST_DENSITY: f32 = 4.0;
 const STIFFNESS: f32 = 10.0;
-const VISCOSITY: f32 = 0.1;
-const MAX_SPEED: f32 = 4.5;
+const VISCOSITY: f32 = 0.025;
+const MAX_SPEED: f32 = 9.0;
 
 fn cellIndex(c: vec2i) -> i32 {
   let w = i32(U.a.x);
@@ -122,8 +124,12 @@ fn pressure(@builtin(global_invocation_id) id: vec3u) {
   }
   if (density <= 0.0) { return; }
   let volume = p.mass / density;
-  let squeeze = density / REST_DENSITY;
-  let pr = max(-0.1, STIFFNESS * (squeeze * squeeze * squeeze * squeeze - 1.0));
+  // Capped: liquid packed far too tightly (a burst leaving a can) would
+  // otherwise be blown apart in every direction. No negative pressure
+  // either: that is tension, and it made the liquid cling in ropes like
+  // slime instead of breaking into drops.
+  let squeeze = min(1.6, density / REST_DENSITY);
+  let pr = max(0.0, STIFFNESS * (squeeze * squeeze * squeeze * squeeze - 1.0));
   let shear = VISCOSITY * (p.c.y + p.c.z);
   // stress = -pressure * I + viscosity * strain, scaled as in MLS-MPM eq. 16
   let k = -volume * 4.0 * DT;
@@ -178,13 +184,15 @@ fn updateGrid(@builtin(global_invocation_id) id: vec3u) {
   for (var l = 0u; l < u32(U.e.z); l++) {
     let ledge = U.ledges[l];
     if (at.x > ledge.x && at.x < ledge.y && at.y > ledge.z - 1.0 && at.y < ledge.z + 1.0 && v.y > 0.0) {
-      v = vec2f(v.x * 0.9, 0.0);
+      v = vec2f(v.x * 0.97, 0.0);
     }
   }
   // Walls, floor, and a ceiling far above the screen.
-  if (x < 2 && v.x < 0.0) { v = vec2f(0.0, v.y * 0.85); }
-  if (x > i32(w) - 3 && v.x > 0.0) { v = vec2f(0.0, v.y * 0.85); }
-  if (f32(y) >= U.a.w - 1.0 && v.y > 0.0) { v = vec2f(v.x * 0.98, 0.0); }
+  // (Light friction only: these apply several hundred times a second, and
+  // anything stronger glues the liquid to the floor.)
+  if (x < 2 && v.x < 0.0) { v = vec2f(0.0, v.y * 0.985); }
+  if (x > i32(w) - 3 && v.x > 0.0) { v = vec2f(0.0, v.y * 0.985); }
+  if (f32(y) >= U.a.w - 1.0 && v.y > 0.0) { v = vec2f(v.x * 0.9992, 0.0); }
   if (y < 2 && v.y < 0.0) { v.y = 0.0; }
   GV[id.x] = vec4f(v, m, 0.0);
 }
@@ -252,7 +260,7 @@ struct Particle { pos: vec2f, vel: vec2f, c: vec4f, color: vec3f, mass: f32 }
 struct View {
   // screen size in pixels, cell size in pixels, blob radius in pixels
   a: vec4f,
-  // grid rows above the top of the screen
+  // grid rows above the top of the screen, time (s), fizz (0 to 1)
   b: vec4f,
 }
 @group(0) @binding(0) var<uniform> V: View;
@@ -267,7 +275,15 @@ fn blobVertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) i: u3
   var out: Blob;
   // Dead slots are parked off-screen.
   let centre = select(vec2f(-9999.0), (p.pos - vec2f(0.0, V.b.x)) * V.a.z, p.mass > 0.0);
-  let px = centre + quad[corner] * V.a.w;
+  // Fast liquid is drawn stretched along its motion, so a falling stream
+  // joins up into one ribbon instead of breaking into separate beads.
+  let speed = length(p.vel);
+  let along = select(vec2f(0.0, 1.0), p.vel / max(speed, 1e-4), speed > 0.3);
+  let across = vec2f(-along.y, along.x);
+  // Only a little, and narrowed as it lengthens so the drop keeps its
+  // size: stretched freely, a flying drop became a leaf many times too big.
+  let stretch = 1.0 + min(0.7, speed * 0.1);
+  let px = centre + (across * quad[corner].x / sqrt(stretch) + along * quad[corner].y * stretch) * V.a.w;
   out.at = vec4f(px.x / V.a.x * 2.0 - 1.0, 1.0 - px.y / V.a.y * 2.0, 0.0, 1.0);
   out.uv = quad[corner];
   out.color = p.color;
@@ -280,7 +296,7 @@ fn blobVertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) i: u3
 fn blobFragment(in: Blob) -> @location(0) vec4f {
   let d = dot(in.uv, in.uv);
   if (d > 1.0) { discard; }
-  let w = (1.0 - d) * (1.0 - d) * 0.07;
+  let w = (1.0 - d) * (1.0 - d) * 0.17;
   return vec4f(in.color * w, w);
 }
 
@@ -298,28 +314,74 @@ fn screenVertex(@builtin(vertex_index) i: u32) -> Screen {
   return out;
 }
 
+fn hash2(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
+
+// One layer of rising bubbles: columns cell.x wide, a bubble every
+// cell.y up each column, each column at its own speed.
+fn bubbles(p: vec2f, cell: vec2f, speed: f32, radius: f32, time: f32, fizz: f32) -> f32 {
+  let column = floor(p.x / cell.x);
+  let rise = speed * (0.6 + 0.8 * hash2(vec2f(column, 3.0)));
+  let y = p.y + time * rise + hash2(vec2f(column, 7.0)) * cell.y;
+  let row = floor(y / cell.y);
+  let id = vec2f(column, row);
+  if (hash2(id + 11.0) > fizz * 0.75) { return 0.0; }
+  let wobble = sin(time * 3.0 + hash2(id) * 6.28) * cell.x * 0.12;
+  let centre = vec2f((column + 0.25 + 0.5 * hash2(id + 5.0)) * cell.x + wobble, (row + 0.5) * cell.y);
+  let r = radius * (0.6 + 0.8 * hash2(id + 2.0));
+  let dist = length(vec2f(p.x, y) - centre);
+  return smoothstep(r, r - 0.9, dist) * (0.35 + 0.65 * smoothstep(r - 1.6, r - 0.4, dist));
+}
+
 @fragment
 fn screenFragment(in: Screen) -> @location(0) vec4f {
   let t = textureSample(field, smooth_, in.uv);
   let texel = 1.0 / vec2f(textureDimensions(field));
   // Sampled well apart, so the slope follows the body of liquid rather than
   // the grain of individual particles.
-  let l = textureSample(field, smooth_, in.uv - vec2f(texel.x * 6.0, 0.0)).a;
-  let r = textureSample(field, smooth_, in.uv + vec2f(texel.x * 6.0, 0.0)).a;
-  let u = textureSample(field, smooth_, in.uv - vec2f(0.0, texel.y * 6.0)).a;
-  let d = textureSample(field, smooth_, in.uv + vec2f(0.0, texel.y * 6.0)).a;
-  let T = 0.22;
-  let inside = smoothstep(T - 0.05, T + 0.04, t.a);
+  let l = textureSample(field, smooth_, in.uv - vec2f(texel.x * 4.0, 0.0)).a;
+  let r = textureSample(field, smooth_, in.uv + vec2f(texel.x * 4.0, 0.0)).a;
+  let u = textureSample(field, smooth_, in.uv - vec2f(0.0, texel.y * 4.0)).a;
+  let d = textureSample(field, smooth_, in.uv + vec2f(0.0, texel.y * 4.0)).a;
+  let T = 0.2;
+  let inside = smoothstep(T - 0.03, T + 0.03, t.a);
   if (inside <= 0.0) { discard; }
-  var col = t.rgb / max(t.a, 1e-3);
+  // Colour is taken from a wide neighbourhood: drinks poured together then
+  // read as one blended liquid rather than a confetti of separate specks.
+  var mixed = t;
+  for (var k = 1; k <= 3; k++) {
+    let o = f32(k) * 7.0;
+    mixed += textureSample(field, smooth_, in.uv + vec2f(texel.x * o, 0.0));
+    mixed += textureSample(field, smooth_, in.uv - vec2f(texel.x * o, 0.0));
+    mixed += textureSample(field, smooth_, in.uv + vec2f(0.0, texel.y * o));
+    mixed += textureSample(field, smooth_, in.uv - vec2f(0.0, texel.y * o));
+  }
+  var col = mixed.rgb / max(mixed.a, 1e-3);
+  // How much liquid lies behind this pixel: thin sheets and streams are
+  // clear and pale like poured drink, only a deep pool takes on full colour.
+  // (A flat, opaque colour is what made it look like slime.)
+  let body = smoothstep(T, T + 1.4, t.a);
+  col = mix(mix(col, vec3f(1.0), 0.38), col, body);
   // The slope of the summed field stands in for a surface normal.
   // Deep liquid saturates the sum; its slope there is noise, not surface.
-  let depth = smoothstep(T + 0.5, T + 0.1, t.a);
-  let n = normalize(vec3f((l - r) * 1.2 * depth, (d - u) * 1.2 * depth, 1.0));
-  let shine = pow(max(dot(n, normalize(vec3f(-0.45, 0.6, 0.65))), 0.0), 26.0);
-  let edge = 1.0 - smoothstep(T, T + 0.1, t.a);
-  col = mix(col * 0.92, vec3f(1.0), edge * 0.3) + shine * 0.5;
-  let a = inside * 0.88;
+  let depth = smoothstep(T + 0.9, T + 0.1, t.a);
+  let n = normalize(vec3f((l - r) * 1.6 * depth, (d - u) * 1.6 * depth, 1.0));
+  let shine = pow(max(dot(n, normalize(vec3f(-0.45, 0.6, 0.65))), 0.0), 40.0);
+  // A thin bright rim, as light catches the edge of water.
+  let edge = 1.0 - smoothstep(T, T + 0.06, t.a);
+  col = mix(col, vec3f(1.0), edge * 0.28) + shine * 0.7;
+  let fizz = V.b.z;
+  if (fizz > 0.01) {
+    let p = in.uv * V.a.xy;
+    // Carbonation: two sizes of bubble rising through the liquid…
+    let b = bubbles(p, vec2f(15.0, 46.0), 55.0, 2.1, V.b.y, fizz) + bubbles(p + 37.0, vec2f(23.0, 71.0), 80.0, 3.0, V.b.y, fizz);
+    col = mix(col, vec3f(1.0), min(1.0, b) * 0.6 * body);
+    // …and a frothy head where the surface faces up.
+    let top = clamp((d - u) * 6.0, 0.0, 1.0);
+    let head = (1.0 - smoothstep(T, T + 0.5, t.a)) * top * fizz;
+    let froth = 0.55 + 0.45 * hash2(floor(p / 3.0) + floor(V.b.y * 6.0));
+    col = mix(col, vec3f(1.0), head * froth * 0.8);
+  }
+  let a = inside * (0.5 + 0.32 * body);
   return vec4f(col * a, a);
 }
 `;

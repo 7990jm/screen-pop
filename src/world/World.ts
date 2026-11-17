@@ -11,7 +11,7 @@ import { buzz, HAPTIC_ALIGNMENT, HAPTIC_GENERIC, HAPTIC_LEVEL_CHANGE } from "../
 import { settings } from "../settings/schema";
 import { bump } from "../settings/stats";
 import { GPU_PARTICLE_AREA, type GpuLedge, type MpmFluid } from "../gpu/MpmFluid";
-import { Can, CHAIN_FROM, CRUSH_STEPS } from "./Can";
+import { Can, CHAIN_FROM, CRUSH_STEPS, SHAKE_THRESHOLD } from "./Can";
 
 export type Rect = { x: number; y: number; w: number; h: number };
 export type Pick = { id: number; localX: number; localY: number };
@@ -44,6 +44,16 @@ const THROW_AWAY_CRUSH = 0.5;
  *  the upward acceleration (px/s²) that then carries it off the screen. */
 const TOSS_SPEED = 1500;
 const TOSS_LIFT = 14_000;
+/** On the GPU engine: width (px) of the stream leaving a can's mouth, how
+ *  much denser than resting liquid it may be laid down, how far (px) clear
+ *  of the lid it starts, and the time (s) over which a burst of spray is
+ *  spread along its own path. */
+const MOUTH_WIDTH = 20;
+const STREAM_PACKING = 1.25;
+const MOUTH_CLEAR = 8;
+const SPRAY_LEAD = 0.07;
+/** Pressure from which a can counts as fully swollen. */
+const FULL_SWELL = 0.95;
 /** Half the gap (px) between the two lanes of a poured stream. */
 const STREAM_LANE = 3.5;
 /** A can's physical body is resized each time its pressure has changed by
@@ -111,6 +121,14 @@ export class World {
     this.sim.onmessage = (e: MessageEvent<FromSim>) => {
       const m = e.data;
       if (m.type === "gone") this.cans.delete(m.id);
+      else if (m.type === "drained") {
+        // Shrinks away down the hole rather than vanishing outright.
+        const entry = this.cans.get(m.id);
+        if (entry && !entry.fading) {
+          entry.fading = true;
+          this.onBinned();
+        }
+      }
       else if (m.type === "frame") {
         this.state.set(m.cans);
         this.fluid.set(m.fluid);
@@ -197,10 +215,9 @@ export class World {
     this.send({ type: "shape", id, crush: this.bodyCrush(id), swell: 0 });
     const done = Math.round(can.crushed * CRUSH_STEPS);
     if (steps > 0 && can.crushed >= 1) bump("crushed");
-    for (let i = 0; i < steps; i++) {
-      sfx.crunch(done - steps + i);
-      buzz(HAPTIC_LEVEL_CHANGE);
-    }
+    // One sound however many notches went at once; a buzz for each.
+    if (steps > 0) sfx.crunch(done - 1, can.crushed >= 1);
+    for (let i = 0; i < steps; i++) buzz(HAPTIC_LEVEL_CHANGE);
     this.dirty = true;
   }
 
@@ -399,14 +416,21 @@ export class World {
   /** Crack the tab of the can under a point. A swollen can bursts. */
   openAt(px: number, py: number) {
     const pick = this.pick(px, py);
-    const slot = pick && this.slotOf(pick.id);
-    const entry = pick && this.cans.get(pick.id);
-    if (!pick || slot == null || !entry) return;
+    if (pick) this.open(pick.id);
+  }
+
+  /** Crack the tab of a can. A swollen can bursts. */
+  open(id: number) {
+    const pick = { id };
+    const slot = this.slotOf(id);
+    const entry = this.cans.get(id);
+    if (slot == null || !entry) return;
     const result = entry.can.open();
     if (!result) return;
     const o = slot * STRIDE;
     if (result.burst > 0) {
-      this.ignite(pick.id, entry, o, result.burst);
+      // Opened while swollen right up, it is too much to hold on to.
+      this.ignite(pick.id, entry, o, result.burst, result.burst >= FULL_SWELL);
     } else {
       bump("opened");
       sfx.hiss(result.spray);
@@ -421,8 +445,15 @@ export class World {
 
   /** Start a burst: the can becomes a rocket whose thrust and spray fade
    *  out over a time that grows with how swollen it was. */
-  private ignite(id: number, entry: Entry, o: number, power: number) {
+  private ignite(id: number, entry: Entry, o: number, power: number, tearFree = false) {
     const { can } = entry;
+    // A can that goes off fully swollen (shaken past its limit, or opened
+    // at full swell) tears free of the hand. One opened only part swollen
+    // stays held: it sprays and bucks, but you keep hold.
+    if (tearFree && this.held === id) {
+      this.held = null;
+      this.send({ type: "release" });
+    }
     entry.jet = {
       t: 0, power,
       seconds: JET_SECONDS[0] + (JET_SECONDS[1] - JET_SECONDS[0]) * power,
@@ -498,6 +529,18 @@ export class World {
     const perCan = dropsPerCan(this.particleArea);
     const drops = Math.floor(entry.pourDebt * perCan);
     entry.pourDebt -= drops / perCan;
+    // The GPU liquid holds its shape only near its resting density, about
+    // one particle per `particleArea`. Piled onto one spot (as the coarser
+    // CPU particles are) it is blown apart in every direction the instant
+    // it appears. So there a stream is laid out as a filled ribbon as wide
+    // as the can's mouth, and made to leave fast enough to carry the flow.
+    const dense = this.gpu !== null;
+    let ribbon = 0;
+    if (dense && steady && drops > 0) {
+      const area = drops * this.particleArea;
+      speed = Math.max(speed, area / (MOUTH_WIDTH * dt * STREAM_PACKING));
+      ribbon = Math.min(MOUTH_WIDTH, Math.max(4, area / (speed * dt * STREAM_PACKING)));
+    }
     for (let n = 0; n < drops; n++) {
       // Two uniform samples summed lean the cone toward its centre.
       const t = (Math.random() + Math.random() - 1) * spread;
@@ -506,12 +549,15 @@ export class World {
       const v = speed * (steady ? 0.96 + Math.random() * 0.08 : 0.35 + Math.random() * 0.65);
       const vx = this.state[o + S_VX] + (ux * c - uy * sn) * v;
       const vy = this.state[o + S_VY] + (uy * c + ux * sn) * v;
-      const lead = steady ? ((n + Math.random()) / drops) * dt : 0;
+      // Spray on the GPU is spread along its own flight for the same reason.
+      const lead = steady ? ((n + Math.random()) / drops) * dt : dense ? Math.random() * SPRAY_LEAD : 0;
       // A stream leaves in two lanes side by side so it reads as a ribbon,
       // not a string of beads; spray scatters around the mouth.
-      const lane = steady ? (n % 2 ? STREAM_LANE : -STREAM_LANE) : (Math.random() - 0.5) * 14;
+      const lane = ribbon > 0 ? (Math.random() - 0.5) * ribbon : steady ? (n % 2 ? STREAM_LANE : -STREAM_LANE) : (Math.random() - 0.5) * 14;
       const jitter = steady ? 0 : (Math.random() - 0.5) * 14;
-      this.drops.push(mx - uy * lane + jitter + vx * lead, my + ux * lane + jitter + vy * lead, vx, vy, tint);
+      // Starts just clear of the lid, outside the can's own body.
+      const out = dense ? MOUTH_CLEAR : 0;
+      this.drops.push(mx + ux * out - uy * lane + jitter + vx * lead, my + uy * out + ux * lane + jitter + vy * lead, vx, vy, tint);
     }
   }
 
@@ -578,15 +624,21 @@ export class World {
       const vx = this.state[o + S_VX];
       const vy = this.state[o + S_VY];
 
-      if (id === this.held && dt > 0) {
+      // Any can that is thrown about swells, whether it is in the hand,
+      // knocked by other cans, or tossed by the laptop being shaken. What
+      // counts is how sharply its velocity changes; falling freely does not.
+      if (dt > 0) {
         const accel = Math.hypot(vx - entry.vx, vy - entry.vy) / dt;
-        can.shake(accel, dt);
-        if (can.pressure > 0.8 && now - this.lastBuzz > 140) {
-          this.lastBuzz = now;
-          buzz(HAPTIC_ALIGNMENT);
+        if (accel > SHAKE_THRESHOLD) {
+          const power = can.shake(accel, dt);
+          if (power > 0) this.ignite(id, entry, o, power, true);
+          else if (id === this.held && can.pressure > 0.8 && now - this.lastBuzz > 140) {
+            this.lastBuzz = now;
+            buzz(HAPTIC_ALIGNMENT);
+          }
+        } else {
+          can.rest(dt);
         }
-      } else {
-        can.rest(dt);
       }
       entry.vx = vx;
       entry.vy = vy;
@@ -661,7 +713,7 @@ export class World {
     this.renderer.draw();
     // Moving cans and CPU liquid bump the frame counter by themselves; the
     // GPU liquid has to be kept going from here.
-    this.dirty = lively || this.held !== null || (this.gpu?.active ?? false);
+    this.dirty = lively || this.held !== null || (this.gpu?.active ?? false) || this.renderer.liquid.fizzing;
 
     // Hit regions lag the picture by at most two frames; the native side pads them.
     if (now - this.regionsSent > 30) {

@@ -17,13 +17,15 @@ const PARTICLE_FLOATS = 12;
  *  constant (0.3 cells per unit²) equals the app's default gravity. */
 const GRAVITY_PX = 5200;
 const UNITS_PER_SECOND = Math.sqrt(GRAVITY_PX / CELL / 0.3);
-const STEP_UNITS = 0.2;
-const MAX_STEPS_PER_FRAME = 8;
+const STEP_UNITS = 0.1;
+const MAX_STEPS_PER_FRAME = 14;
 /** Extra rows of grid above the top of the screen. */
 const HEADROOM = 60;
 /** The blob layer's resolution relative to the screen's pixels. */
 const DETAIL = 0.5;
-const BLOB_RADIUS = CELL * 2;
+const BLOB_RADIUS = CELL * 1.45;
+/** Seconds for undisturbed liquid to lose most of its fizz. */
+const FIZZ_FADE = 9;
 /** Frames between reading the pool depth back for buoyancy. */
 const MEASURE_EVERY = 4;
 
@@ -78,6 +80,8 @@ export class MpmFluid {
   private kick = { x: 0, y: 0 };
   private drain: { x: number; open: boolean } = { x: 0, open: false };
   private killShare = 0;
+  private fizz = 0;
+  private fizzAt = 0;
   private boxes: GpuBox[] = [];
   private ledges: GpuLedge[] = [];
 
@@ -128,7 +132,7 @@ export class MpmFluid {
 
     this.drawLayout = device.createBindGroupLayout({
       entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } },
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
         { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
@@ -195,7 +199,14 @@ export class MpmFluid {
     });
     // Positions are in cells from the top of the grid, which starts
     // HEADROOM rows above the screen.
-    this.device.queue.writeBuffer(this.viewBuffer, 0, new Float32Array([innerWidth, innerHeight, CELL, BLOB_RADIUS, HEADROOM, 0, 0, 0]));
+    this.writeView();
+  }
+
+  private writeView() {
+    const now = performance.now() / 1000;
+    this.fizz *= Math.exp(-Math.min(0.1, now - this.fizzAt) / FIZZ_FADE);
+    this.fizzAt = now;
+    this.device.queue.writeBuffer(this.viewBuffer, 0, new Float32Array([innerWidth, innerHeight, CELL, BLOB_RADIUS, HEADROOM, now % 1000, this.fizz, 0]));
   }
 
   /** Add liquid: x, y, vx, vy (pixels, pixels per second) and a colour
@@ -227,15 +238,20 @@ export class MpmFluid {
       written += run;
     }
     this.active = true;
+    // Freshly poured drink fizzes.
+    this.fizz = 1;
   }
 
   setGravity(x: number, y: number) {
+    // Tipping or shaking it stirs the fizz back up.
+    if (Math.hypot(x - this.gravity.x, y - this.gravity.y) > 300) this.fizz = Math.max(this.fizz, 0.7);
     this.gravity = { x, y };
   }
   /** Add this velocity (px/s) to all the liquid once. */
   impulse(vx: number, vy: number) {
     this.kick.x += vx;
     this.kick.y += vy;
+    this.fizz = Math.max(this.fizz, 0.8);
   }
   setDrain(open: boolean, x: number) {
     this.drain = { open, x };
@@ -330,6 +346,7 @@ export class MpmFluid {
 
   /** Draw the liquid as it currently is. */
   render() {
+    this.writeView();
     const encoder = this.device.createCommandEncoder();
     const blobs = encoder.beginRenderPass({
       colorAttachments: [{ view: this.field.createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 0] }],

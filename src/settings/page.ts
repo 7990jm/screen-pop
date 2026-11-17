@@ -122,14 +122,29 @@ function showStats() {
 }
 
 // --- page --------------------------------------------------------------------
-const slap = el("select", {},
-  el("option", { value: "high" }, "높음 (살짝 쳐도)"), el("option", { value: "mid" }, "중간"),
-  el("option", { value: "low" }, "낮음 (세게 쳐야)"), el("option", { value: "off" }, "끔"));
-slap.addEventListener("change", () => update({ slapLevel: slap.value as Settings["slapLevel"] }));
-refreshers.push(() => (slap.value = settings.slapLevel));
+// Sensitivity is a five-step slider, like a volume control; the checkbox
+// beside it turns slapping off without losing the chosen step.
+const SLAP_NAMES = ["끔", "1 · 아주 세게 쳐야", "2", "3 · 기본", "4", "5 · 타자만 쳐도"];
+const slapOn = el("input", { type: "checkbox" });
+const slapRange = el("input", { type: "range", min: "1", max: "5", step: "1" });
+const slapName = el("small", {});
+let slapStep: number = settings.slapLevel || 3;
+const slap = el("span", { className: "slap" }, slapOn, slapRange, slapName);
+slapOn.addEventListener("change", () => update({ slapLevel: (slapOn.checked ? slapStep : 0) as Settings["slapLevel"] }));
+slapRange.addEventListener("input", () => {
+  slapStep = Number(slapRange.value);
+  update({ slapLevel: slapStep as Settings["slapLevel"] });
+});
+refreshers.push(() => {
+  if (settings.slapLevel > 0) slapStep = settings.slapLevel;
+  slapOn.checked = settings.slapLevel > 0;
+  slapRange.disabled = settings.slapLevel === 0;
+  slapRange.value = String(slapStep);
+  slapName.textContent = SLAP_NAMES[settings.slapLevel];
+});
 
 const engine = el("select", {},
-  el("option", { value: "cpu" }, "기본 (CPU · PBF)"), el("option", { value: "gpu" }, "고운 물 (GPU · MLS-MPM)"));
+  el("option", { value: "gpu" }, "기본 (GPU · MLS-MPM)"), el("option", { value: "cpu" }, "예비 (CPU · PBF, 물이 많으면 느려짐)"));
 engine.addEventListener("change", () => update({ fluidEngine: engine.value as Settings["fluidEngine"] }));
 refreshers.push(() => (engine.value = settings.fluidEngine));
 
@@ -156,7 +171,7 @@ app.append(
 
   el("h2", {}, "입력"),
   toggle("shakeSummon", "커서 흔들어 소환", "커서를 좌우로 빠르게 흔들면 캔이 나옵니다"),
-  row("때리기 민감도", "타이핑에 반응하면 낮추세요", slap),
+  row("때리기 민감도", "오른쪽으로 갈수록 살짝 쳐도 반응합니다", slap),
   toggle("haptics", "트랙패드 진동"),
 
   el("h2", {}, "기기 움직임"),

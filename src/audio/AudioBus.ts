@@ -1,5 +1,5 @@
-// Sounds are synthesised from filtered noise, so the app ships no audio
-// files. Recorded samples can replace these one by one later.
+// Most sounds are synthesised from filtered noise. Crushing a can plays
+// recorded samples from public/sounds; the rest can be replaced the same way.
 import { settings } from "../settings/schema";
 let ctx: AudioContext | undefined;
 
@@ -37,6 +37,50 @@ function noise(seconds: number, from: number, to: number, gain: number, type: Bi
   src.start();
 }
 
+/** Recorded can crushes, cleaned of hum and cut into single sounds:
+ *  `sounds/crush-short-N.mp3` and `sounds/crush-long-N.mp3`. */
+const CRUSH_CLIPS = { short: 6, long: 5 };
+const crushes: Record<"short" | "long", AudioBuffer[]> = { short: [], long: [] };
+const lastCrush: Record<"short" | "long", AudioBuffer | null> = { short: null, long: null };
+let crushesLoading = false;
+
+async function loadCrushes() {
+  const ac = audio();
+  if (!ac || crushesLoading) return;
+  crushesLoading = true;
+  for (const kind of ["short", "long"] as const)
+    for (let n = 1; n <= CRUSH_CLIPS[kind]; n++) {
+      try {
+        const response = await fetch(`/sounds/crush-${kind}-${n}.mp3`);
+        if (!response.ok || !(response.headers.get("content-type") ?? "").startsWith("audio")) continue;
+        crushes[kind].push(await ac.decodeAudioData(await response.arrayBuffer()));
+      } catch {
+        // A clip that will not load is simply left out.
+      }
+    }
+}
+addEventListener("mousedown", () => void loadCrushes(), { capture: true, once: true });
+
+function playCrush(step: number, flat: boolean) {
+  const ac = audio();
+  if (!ac || ac.state !== "running" || settings.volume <= 0) return true;
+  const kind = flat && crushes.long.length ? "long" : "short";
+  const pool = crushes[kind];
+  if (!pool.length) return false;
+  // Never the same recording twice running.
+  const choices = pool.length > 1 ? pool.filter((b) => b !== lastCrush[kind]) : pool;
+  const buffer = choices[Math.floor(Math.random() * choices.length)];
+  lastCrush[kind] = buffer;
+  const source = ac.createBufferSource();
+  source.buffer = buffer;
+  source.playbackRate.value = 0.94 + step * 0.03 + Math.random() * 0.1;
+  const amp = ac.createGain();
+  amp.gain.value = settings.volume * 0.9;
+  source.connect(amp).connect(ac.destination);
+  source.start();
+  return true;
+}
+
 export const sfx = {
   /** Tab cracking open. */
   hiss: (strength = 0.4) => noise(0.35 + strength * 0.5, 7000, 3500, 0.12 + strength * 0.2, "highpass"),
@@ -45,8 +89,12 @@ export const sfx = {
     noise(0.22, 900, 80, 0.9, "lowpass");
     noise(0.9, 6000, 1500, 0.3, "highpass");
   },
-  /** Aluminium giving way; later steps sound tighter and higher. */
-  crunch: (step = 0) => {
+  /** Aluminium giving way. Plays one of the recorded crushes: a short
+   *  crackle for each notch, a full crumple when the can is flattened
+   *  (`flat`). Later steps play slightly higher. Falls back to filtered
+   *  noise until the recordings have loaded. */
+  crunch: (step = 0, flat = false) => {
+    if (playCrush(step, flat)) return;
     noise(0.09, 2600 + step * 700, 900, 0.5, "bandpass");
     noise(0.05, 5200 + step * 900, 2500, 0.25, "highpass");
   },

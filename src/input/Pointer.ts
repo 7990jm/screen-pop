@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { World } from "../world/World";
 
 /** Click-drag to hold a can by the point that was clicked; letting go throws
@@ -19,11 +20,26 @@ export function attachPointer(target: HTMLElement, world: World) {
     if (!pick) return;
     holding = true;
     heldId = pick.id;
+    fewest = fingers > 0 ? fingers : Infinity;
     down = { x: e.clientX, y: e.clientY };
     dragging = false;
     // Keep the overlay interactive even if the cursor outruns the can.
     void invoke("set_drag_lock", { locked: true });
     world.grab(pick, e.clientX, e.clientY);
+  });
+
+  // While a can is held, putting one more finger on the trackpad cracks
+  // its tab: hold with one finger, tap with another. The count is compared
+  // with the fewest fingers seen during this hold, so it does not matter
+  // whether the click itself was made with one finger or two.
+  let fingers = 0;
+  let fewest = Infinity;
+  void listen<{ n: number }>("fingers", ({ payload: { n } }) => {
+    const before = fingers;
+    fingers = n;
+    if (!holding || heldId === null) return;
+    if (n > 0) fewest = Math.min(fewest, n);
+    if (n > before && n > fewest && n < 3) world.open(heldId);
   });
 
   // Two-finger tap (right click) cracks the tab.

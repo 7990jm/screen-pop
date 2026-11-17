@@ -41,6 +41,7 @@ function tick() {
   load += ((performance.now() - now) / (steps * STEP * 1000) - load) * 0.05;
   sim.load = load;
   for (const id of sim.cullEscaped()) post({ type: "gone", id });
+  for (const id of sim.takeDrained()) post({ type: "drained", id });
   publish();
 
   // Nothing moving and nothing held: stop burning CPU until the next message.

@@ -191,6 +191,27 @@ describe("Fluid", () => {
     expect(Math.abs(left - right)).toBeLessThan(0.12);
   });
 
+  it("pools against a side wall or the top when the screen is stood on its side or turned over", () => {
+    const settle = (gx: number, gy: number) => {
+      const { fluid, points, block } = make();
+      block(300, 560, 40, 12);
+      for (let i = 0; i < 4 / DT; i++) fluid.step(DT, 0, GRAVITY);
+      fluid.wake();
+      for (let i = 0; i < 6 / DT; i++) {
+        fluid.wake();
+        fluid.step(DT, gx, gy);
+      }
+      return points();
+    };
+    // On its left side: nearly all of it lies against the left wall.
+    const side = settle(-GRAVITY, 0);
+    expect(side.filter((p) => p.x < 120).length / side.length).toBeGreaterThan(0.9);
+    // Upside down: it lies under the top edge and none has left the screen.
+    const over = settle(0, -GRAVITY);
+    expect(over.every((p) => p.y >= 0)).toBe(true);
+    expect(over.filter((p) => p.y < 120).length / over.length).toBeGreaterThan(0.9);
+  });
+
   it("removes a share, and clears", () => {
     const { fluid, block } = make();
     block(100, 300, 40, 25);

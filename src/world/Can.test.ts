@@ -10,18 +10,28 @@ describe("Can", () => {
     expect(can.pressure).toBe(0);
   });
 
-  it("swells fully after a couple of seconds of hard shaking but never bursts by itself", () => {
+  it("swells fully after a couple of seconds of hard shaking, and bursts if shaken on well past that", () => {
     const can = new Can(0);
     let frames = 0;
     while (can.pressure < 1 && frames < 10_000) {
-      can.shake(SHAKE_THRESHOLD * 3, DT);
+      expect(can.shake(SHAKE_THRESHOLD * 3, DT)).toBe(0);
       frames++;
     }
     expect(frames * DT).toBeGreaterThan(1.5);
     expect(frames * DT).toBeLessThan(4);
-    for (let i = 0; i < 600; i++) can.shake(SHAKE_THRESHOLD * 10, DT);
-    expect(can.pressure).toBe(1);
     expect(can.state).toBe("sealed");
+    // Full, but not yet over its limit: it holds for a little longer…
+    let more = 0;
+    let power = 0;
+    while (power === 0 && more < 10_000) {
+      power = can.shake(SHAKE_THRESHOLD * 3, DT);
+      more++;
+    }
+    expect(more * DT).toBeGreaterThan(1.2);
+    expect(more * DT).toBeLessThan(3.5);
+    // …then goes off at full power.
+    expect(power).toBe(1);
+    expect(can.state).toBe("burst");
   });
 
   it("loses pressure slowly when left alone", () => {

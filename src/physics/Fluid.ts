@@ -46,6 +46,9 @@ const WALL_GRIP = 0.82;
 const LEDGE_GRIP = 0.985;
 /** Same for the floor: without it a thin film would slide forever. */
 const BED_GRIP = 0.99;
+/** The top of the screen is closed off once the downward share of gravity
+ *  falls below this. */
+const LID_FROM = 0.5;
 /** Space above the screen in which liquid is still simulated. */
 const HEADROOM = 2400;
 /** Width of the columns used to report where the surface is, and the
@@ -108,6 +111,16 @@ const DRAIN_BASE = 45;
 export type Ledge = { x1: number; x2: number; y: number };
 /** A can, as an oriented box that liquid is pushed out of. */
 export type Box = { x: number; y: number; cos: number; sin: number; hw: number; hh: number };
+/** What the liquid is doing in a band just around a can: how much of the
+ *  band it fills (0..1), its mean velocity (px/s) and the rate it turns
+ *  about the can's centre (rad/s, positive turning +x toward +y). */
+export type Sample = { wet: number; ux: number; uy: number; omega: number };
+export const NO_LIQUID: Sample = Object.freeze({ wet: 0, ux: 0, uy: 0, omega: 0 });
+/** Thickness (px) of the band around a can that `sampleAround` looks at. */
+const BAND = H;
+/** Share of the band's area that liquid must fill for the can to count as
+ *  fully wet. A can floating half under fills about half its band. */
+const BAND_FULL = 0.45;
 
 /** Layout of the shared readout: [count, baseLevel, r, g, b, load]. `load`
  *  is the share of real time the simulation is using; above 1 it cannot keep
@@ -134,8 +147,9 @@ export class Fluid {
   load = 0;
   ledges: Ledge[] = [];
   /** Pool depth per column as measured by another liquid engine. When set,
-   *  it is what `surface` reports instead of this solver's own liquid. */
-  external: { depths: Float32Array; column: number } | null = null;
+   *  it is what `surface` reports instead of this solver's own liquid, and
+   *  `cans` (by can id) is what `sampleAround` reports. */
+  external: { depths: Float32Array; column: number; cans?: Map<number, Sample> } | null = null;
   /** Where along the floor the drain hole is, or null while it is plugged. */
   drain: number | null = null;
   boxes: Box[] = [];
@@ -169,6 +183,7 @@ export class Fluid {
   private width = 1;
   private floor = 1;
   private restFor = 0;
+  private lidded = false;
   private scan = 0;
   private readonly baseTint = [1, 1, 1];
 
@@ -373,6 +388,8 @@ export class Fluid {
         this.atWall[i] = 1;
       }
       if (py[i] > bed) py[i] = bed;
+      // The top of the screen holds liquid in once it is tipped far over.
+      if (this.lidded && py[i] < RADIUS) py[i] = RADIUS;
       // A ledge only stops liquid arriving from above; from below or the
       // side it passes, as it would in front of a window.
       for (const l of ledges)
@@ -405,6 +422,66 @@ export class Fluid {
           }
         }
     }
+  }
+
+  /** How much liquid surrounds a can and how it moves there, read from the
+   *  particles in a band BAND pixels wide around the box (the box itself is
+   *  kept clear by `contain`). The turning rate is the band's angular
+   *  momentum about the can's centre over its moment of inertia, after the
+   *  mean motion is taken out. */
+  sampleAround(id: number, b: Box): Sample {
+    if (this.external) return this.external.cans?.get(id) ?? NO_LIQUID;
+    const { x, y, vx, vy, count, cellStart, order, cols, rows } = this;
+    if (count === 0) return NO_LIQUID;
+    const ow = b.hw + BAND;
+    const oh = b.hh + BAND;
+    const reach = Math.abs(b.cos) * ow + Math.abs(b.sin) * oh;
+    const rise = Math.abs(b.sin) * ow + Math.abs(b.cos) * oh;
+    // The grid was built from the predicted positions a step ago; a cell's
+    // margin covers how far particles have moved since.
+    const x0 = Math.max(0, Math.floor((b.x - reach) / H) - 1);
+    const x1 = Math.min(cols - 1, Math.floor((b.x + reach) / H) + 1);
+    const y0 = Math.max(0, Math.floor((b.y - rise + HEADROOM) / H) - 1);
+    const y1 = Math.min(rows - 1, Math.floor((b.y + rise + HEADROOM) / H) + 1);
+    let n = 0;
+    let sx = 0;
+    let sy = 0;
+    let rx = 0;
+    let ry = 0;
+    let cross = 0;
+    let r2 = 0;
+    for (let gy = y0; gy <= y1; gy++)
+      for (let gx = x0; gx <= x1; gx++) {
+        const c = gy * cols + gx;
+        for (let k = cellStart[c]; k < cellStart[c + 1]; k++) {
+          const i = order[k];
+          // Particles dropped since the grid was built.
+          if (i >= count) continue;
+          const dx = x[i] - b.x;
+          const dy = y[i] - b.y;
+          const lx = Math.abs(b.cos * dx + b.sin * dy);
+          const ly = Math.abs(-b.sin * dx + b.cos * dy);
+          if (lx >= ow || ly >= oh || (lx < b.hw && ly < b.hh)) continue;
+          n++;
+          sx += vx[i];
+          sy += vy[i];
+          rx += dx;
+          ry += dy;
+          cross += dx * vy[i] - dy * vx[i];
+          r2 += dx * dx + dy * dy;
+        }
+      }
+    if (n === 0) return NO_LIQUID;
+    const ux = sx / n;
+    const uy = sy / n;
+    const area = 4 * (ow * oh - b.hw * b.hh);
+    return {
+      wet: Math.min(1, (n * PARTICLE_AREA) / (area * BAND_FULL)),
+      ux,
+      uy,
+      // Σ r × (v − u) = Σ r × v − (Σ r) × u
+      omega: (cross - (rx * uy - ry * ux)) / r2,
+    };
   }
 
   /** One pass of the density constraint over every particle. */
@@ -478,6 +555,8 @@ export class Fluid {
   /** Advance by `dt` seconds under gravity (gx, gy) in px/s². */
   step(dt: number, gx: number, gy: number) {
     if (this.asleep || this.count === 0) return;
+    this.lidded = gy / (Math.hypot(gx, gy) || 1) < LID_FROM;
+    const upright = gy / (Math.hypot(gx, gy) || 1) > 0.95;
     const { x, y, vx, vy, px, py, dx, dy, near, nearCount, rgb, rgbNext } = this;
     if (this.drain !== null) this.runDrain(dt);
     const count = this.count;
@@ -495,6 +574,12 @@ export class Fluid {
       this.contain();
     }
 
+    // A wall grips liquid rushing into it (or it jets up the wall), but when
+    // the screen is on its side that wall is the floor, and liquid has to
+    // run along it as freely as it does along the real floor.
+    const gMag = Math.hypot(gx, gy) || 1;
+    const sideways = Math.min(1, Math.abs(gx) / gMag);
+    const wallGrip = WALL_GRIP + (BED_GRIP - WALL_GRIP) * Math.max(0, (sideways - 0.5) * 2);
     let fastest = 0;
     let total = 0;
     for (let i = 0; i < count; i++) {
@@ -502,7 +587,7 @@ export class Fluid {
       let nvy = (py[i] - y[i]) / dt;
       if (this.atWall[i]) {
         nvx = 0;
-        nvy *= WALL_GRIP;
+        nvy *= wallGrip;
       }
       let speed = Math.sqrt(nvx * nvx + nvy * nvy);
       if (speed > MAX_SPEED) {
@@ -568,7 +653,9 @@ export class Fluid {
     }
 
     this.measureSurface();
-    if (this.count > this.max * CROWDED) this.absorb();
+    // Settled liquid is only folded into the flat base level while the
+    // screen is upright; a flat level makes no sense on a tilted floor.
+    if (upright && this.count > this.max * CROWDED) this.absorb();
     this.restFor = total / count < REST_SPEED && fastest < REST_FASTEST ? this.restFor + 1 : 0;
     if (this.restFor > REST_STEPS) this.asleep = true;
   }

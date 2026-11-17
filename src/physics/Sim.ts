@@ -1,7 +1,7 @@
 // The simulation itself, free of timers and worker plumbing so tests can
 // step it directly.
 import * as RAPIER from "@dimforge/rapier2d-compat";
-import { Fluid, type Box } from "./Fluid";
+import { Fluid, type Box, type Sample } from "./Fluid";
 import {
   CAN_CORNER, CAN_H, CAN_W, CRUSHED_HEIGHT, FLOAT_MASS, MAX_CANS, SWOLLEN_WIDTH, M_COUNT, M_FRAME, STRIDE, S_ANGLE, S_ID, S_VX, S_VY, S_X, S_Y, UNIT,
   type Bounds, type FromSim, type ToSim,
@@ -36,9 +36,13 @@ const GRAB_NUDGE = 0.9;
 const MAX_CAN_SPEED = 6500;
 /** Share of its speed a can keeps when let go: THROW_KEEP_MIN when barely
  *  moving, rising to THROW_KEEP_MAX at THROW_FULL_SPEED (px/s) and above. */
-const THROW_KEEP_MIN = 0.35;
+const THROW_KEEP_MIN = 0.15;
 const THROW_KEEP_MAX = 0.9;
 const THROW_FULL_SPEED = 5000;
+/** How far (px) the hand must have travelled in the last THROW_WINDOW
+ *  steps for the throw to count as a full swing. */
+const THROW_FULL_STROKE = 500;
+const THROW_WINDOW = 30;
 /** Solver passes per step. The default (4) lets cans in a pile sink into
  *  one another under load. */
 const SOLVER_PASSES = 12;
@@ -46,6 +50,16 @@ const SOLVER_PASSES = 12;
  *  second. High enough that a can dropped into a pool settles in a bob or
  *  two instead of bouncing. */
 const LIQUID_DRAG = 9;
+/** How quickly the liquid motion felt by a can follows the sampled one, per
+ *  second. The raw sample jumps as particles cross the band's edge. */
+const FLOW_FOLLOW = 20;
+/** Share of the liquid's turning that a can in it picks up. The sampled
+ *  turning is noisy; taking all of it makes a floating can twitch. */
+const SPIN_FOLLOW = 0.5;
+/** Mass (kg) up to which liquid splashing against a can that is not afloat
+ *  (a stream hitting a can on the dry floor) grips it fully; heavier cans
+ *  are gripped less, by the square root of how much heavier. */
+const SPLASH_MASS = 0.08;
 /** Where on a can the liquid's lift is applied, as fractions of its half
  *  width and half height: two columns of five down its length. */
 const FLOAT_SAMPLES: [number, number][] = [];
@@ -67,6 +81,11 @@ const LEVEL_FOLLOW = 10;
 const DRAIN_DRAW = 420;
 const DRAIN_DRAW_ACCEL = 9;
 const DRAIN_SPIN = 14;
+/** The top of the screen is closed off once the downward share of gravity
+ *  falls below this (the screen tipped more than about 60°). */
+const CEILING_FROM = 0.5;
+/** A floating can this close (px) to the open hole is swallowed. */
+const DRAIN_SWALLOW = 70;
 /** Half-thickness of a window ledge's collider, in pixels. */
 const LEDGE_HALF = 5;
 /** A ledge that jumps further than this was not dragged there (the window
@@ -89,7 +108,12 @@ export class Sim {
   private readonly bodies = new Map<number, RAPIER.RigidBody>();
   private bounds: Bounds;
   private walls: RAPIER.Collider[] = [];
-  private readonly shapes = new Map<number, { crush: number; swell: number; mass: number; level?: number }>();
+  private ceiling: RAPIER.Collider | null = null;
+  private readonly shapes = new Map<number, {
+    crush: number; swell: number; mass: number; level?: number;
+    /** The liquid's motion around the can, smoothed (see FLOW_FOLLOW). */
+    flow?: { ux: number; uy: number; omega: number };
+  }>();
   private readonly ledges = new Map<number, LedgeBody>();
   /** Ledges by collider handle, for the one-way test below. */
   private readonly ledgeTops = new Map<number, LedgeBody>();
@@ -118,6 +142,11 @@ export class Sim {
   /** Share of real time the simulation is using; set by whoever drives it. */
   load = 0;
   private odd = false;
+  private drained = new Set<number>();
+  /** Already reported as drained, so each can is reported once. */
+  private reported = new Set<number>();
+  private trail: { x: number; y: number }[] = [];
+  private trailAt = 0;
   private hand: { can: RAPIER.RigidBody; grip: RAPIER.RigidBody; joint: RAPIER.ImpulseJoint; x: number; y: number } | null = null;
 
   /** Call only after `Sim.ready()` has resolved. */
@@ -147,6 +176,16 @@ export class Sim {
       box(thick, tall, -thick, floor - tall),
       box(thick, tall, w + thick, floor - tall),
     ];
+    // A lid over the top of the screen, used only while the screen is
+    // tipped far enough that things would otherwise fall out of the top.
+    this.ceiling = box(w / 2 + thick * 2, thick, w / 2, -thick);
+    this.walls.push(this.ceiling);
+    this.setCeiling();
+  }
+
+  private setCeiling() {
+    const g = Math.hypot(this.gravity.x, this.gravity.y) || 1;
+    this.ceiling?.setEnabled(this.gravity.y / g < CEILING_FROM);
   }
 
   /** Apply one message from the main thread. */
@@ -263,6 +302,7 @@ export class Sim {
         this.gravity = { x: m.x, y: m.y };
         this.fluid.wake();
         this.world.gravity = { x: m.x / UNIT, y: m.y / UNIT };
+        this.setCeiling();
         for (const body of this.bodies.values()) body.wakeUp();
         break;
       case "remove":
@@ -280,14 +320,21 @@ export class Sim {
     const { can, grip, joint } = this.hand;
     if (thrown) {
       // A cursor crosses the screen far faster than a hand moves a real
-      // can, so the speed at release is scaled down: a light flick keeps
-      // well under half of it and only a full swing keeps nearly all.
+      // can, so the speed at release is scaled down. How much is kept
+      // depends on both how fast the hand was going and how long the stroke
+      // was: a short flick barely tosses the can, a long swing hurls it.
       const v = can.linvel();
       const speed = Math.hypot(v.x, v.y) * UNIT;
-      const keep = THROW_KEEP_MIN + (THROW_KEEP_MAX - THROW_KEEP_MIN) * Math.min(1, speed / THROW_FULL_SPEED);
+      const p = grip.translation();
+      const from = this.trail[this.trailAt % this.trail.length] ?? p;
+      const stroke = Math.hypot(p.x - from.x, p.y - from.y) * UNIT;
+      const power = Math.min(1, speed / THROW_FULL_SPEED) * Math.min(1, stroke / THROW_FULL_STROKE);
+      const keep = THROW_KEEP_MIN + (THROW_KEEP_MAX - THROW_KEEP_MIN) * power;
       can.setLinvel({ x: v.x * keep, y: v.y * keep }, true);
       can.setAngvel(can.angvel() * keep, true);
     }
+    this.trail.length = 0;
+    this.trailAt = 0;
     this.world.removeImpulseJoint(joint, true);
     this.world.removeRigidBody(grip);
     can.setAngularDamping(tuning.freeAngularDamping);
@@ -302,6 +349,7 @@ export class Sim {
     this.world.removeRigidBody(body);
     this.bodies.delete(id);
     this.shapes.delete(id);
+    this.reported.delete(id);
   }
 
   private moveHand() {
@@ -317,6 +365,9 @@ export class Sim {
       my *= reach / far;
     }
     grip.setNextKinematicTranslation({ x: p.x + mx, y: p.y + my });
+    // Where the hand was over the last THROW_WINDOW steps, oldest at trailAt.
+    if (this.trail.length < THROW_WINDOW) this.trail.push({ x: p.x, y: p.y });
+    else this.trail[this.trailAt++ % THROW_WINDOW] = { x: p.x, y: p.y };
   }
 
   /** Make the window ledges match this list, carrying along anything
@@ -381,7 +432,8 @@ export class Sim {
       const { hw, hh } = canSize(shape?.crush ?? 0, shape?.swell ?? 0);
       const x = p.x * UNIT;
       const y = p.y * UNIT;
-      boxes.push({ x, y, cos, sin, hw, hh });
+      const box = { x, y, cos, sin, hw, hh };
+      boxes.push(box);
       this.lowest.set(body.handle, y - Math.max(0, body.linvel().y) * UNIT * STEP + Math.abs(cos) * hh + Math.abs(sin) * hw);
       if (body.isSleeping()) continue;
       const speed = Math.hypot(body.linvel().x, body.linvel().y) * UNIT;
@@ -390,70 +442,106 @@ export class Sim {
         body.setLinvel({ x: (v.x * MAX_CAN_SPEED) / speed, y: (v.y * MAX_CAN_SPEED) / speed }, false);
       }
 
-      const half = Math.abs(cos) * hh + Math.abs(sin) * hw;
-      // The can pushes liquid out of its own footprint, so the level is read
-      // just to either side of it.
-      const reach = Math.abs(cos) * hw + Math.abs(sin) * hh + 28;
-      const measured = (this.fluid.surface(x - reach) + this.fluid.surface(x + reach)) / 2;
-      const level = shape?.level === undefined ? measured : shape.level + (measured - shape.level) * Math.min(1, LEVEL_FOLLOW * STEP);
-      if (shape) shape.level = level;
-      const depth = y + half - level;
       body.resetForces(false);
       body.resetTorques(false);
-      if (depth <= 0) continue;
-      // How much of the can is under the surface, sampled over its body so
-      // that the lift can act where the can is actually wet.
-      const cell = hw / 2;
-      let wet = 0;
-      for (let k = 0; k < FLOAT_SAMPLES.length; k++) {
-        const lx = FLOAT_SAMPLES[k][0] * hw;
-        const ly = FLOAT_SAMPLES[k][1] * hh;
-        const wy = y + sin * lx + cos * ly;
-        const share = Math.min(1, Math.max(0, (wy + cell - level) / (2 * cell)));
-        sampleWet[k] = share;
-        wet += share;
-      }
-      if (wet <= 0) continue;
-      const under = wet / FLOAT_SAMPLES.length;
       const mass = shape?.mass ?? body.mass();
-      // Lift grows with depth and equals the can's weight at the depth it
-      // floats at, so it settles there instead of being thrown past it;
-      // never more than a few times the can's own weight.
-      const floatsAt = Math.max(MIN_FLOAT_DEPTH, Math.min(1, mass / FLOAT_MASS));
-      const lift = mass * Math.min(MAX_LIFT, under / floatsAt);
-      // Only upward: when the screen is tilted the sideways pull is left
-      // on the can, so it drifts to the low side along with the liquid.
-      // Pushing at each wet spot rather than at the middle is what turns a
-      // can: an end that is deeper is lifted harder, so an empty can tips
-      // over and lies flat on the surface instead of hanging at any angle.
-      for (let k = 0; k < FLOAT_SAMPLES.length; k++) {
-        if (sampleWet[k] <= 0) continue;
-        const lx = FLOAT_SAMPLES[k][0] * hw;
-        const ly = FLOAT_SAMPLES[k][1] * hh;
-        body.addForceAtPoint(
-          { x: 0, y: (-this.gravity.y / UNIT) * lift * (sampleWet[k] / wet) },
-          { x: (x + cos * lx - sin * ly) / UNIT, y: (y + sin * lx + cos * ly) / UNIT },
-          false,
-        );
-      }
-      // A can afloat near an open drain is drawn in and set turning.
-      const hole = this.fluid.drain;
-      if (hole !== null && Math.abs(hole - x) < DRAIN_DRAW) {
-        const toward = (hole - x) / DRAIN_DRAW;
-        body.addForce({ x: mass * DRAIN_DRAW_ACCEL * toward * (1 - Math.abs(toward)) * 4, y: 0 }, false);
-        body.setAngvel(body.angvel() + Math.sign(toward || 1) * DRAIN_SPIN * (1 - Math.abs(toward)) * STEP, false);
-      }
-      const slow = Math.max(0, 1 - LIQUID_DRAG * Math.min(1, under / floatsAt) * STEP);
+      // Share of the can's floating depth it is under (0 when not afloat).
+      const afloat = this.float(id, body, box, mass);
+      // How hard the liquid moving past grips the can. A can afloat is
+      // gripped by the pool it floats in; any can, afloat or not, is also
+      // gripped by liquid filling the band around it, so a stream poured
+      // onto a can standing on the dry floor pushes it too.
+      const around = this.fluid.sampleAround(id, box);
+      const touch = Math.max(afloat, around.wet * Math.min(1, Math.sqrt(SPLASH_MASS / mass)));
+      const flow = this.feel(shape, around);
+      if (touch <= 0) continue;
+      // Relax the can's motion toward the liquid's: v → u + (v − u)·e^(−k·Δt).
+      // The exact solution of linear drag, so it never overshoots whatever
+      // the grip or the age of the sample.
+      const slow = Math.exp(-LIQUID_DRAG * touch * STEP);
       const v = body.linvel();
-      // The liquid drags the can toward its own sideways speed, so a can
-      // afloat is carried along when the pool sloshes.
-      const flow = (this.fluid.flow(x) / UNIT) * Math.min(1, under / floatsAt);
-      body.setLinvel({ x: flow + (v.x - flow) * slow, y: v.y * slow }, false);
-      body.setAngvel(body.angvel() * slow, false);
+      const ux = flow.ux / UNIT;
+      const uy = flow.uy / UNIT;
+      body.setLinvel({ x: ux + (v.x - ux) * slow, y: uy + (v.y - uy) * slow }, false);
+      const spin = flow.omega * SPIN_FOLLOW;
+      body.setAngvel(spin + (body.angvel() - spin) * slow, false);
       // A can moving through resting liquid stirs it.
       if (Math.hypot(v.x, v.y) * UNIT > 30) this.fluid.wake();
     }
     this.fluid.boxes = boxes;
+  }
+
+  /** The liquid's motion around a can, smoothed over time (FLOW_FOLLOW). */
+  private feel(shape: { flow?: { ux: number; uy: number; omega: number } } | undefined, around: Sample) {
+    if (!shape) return around;
+    const f = (shape.flow ??= { ux: around.ux, uy: around.uy, omega: around.omega });
+    const follow = 1 - Math.exp(-FLOW_FOLLOW * STEP);
+    f.ux += (around.ux - f.ux) * follow;
+    f.uy += (around.uy - f.uy) * follow;
+    f.omega += (around.omega - f.omega) * follow;
+    return f;
+  }
+
+  /** Lift a can by the liquid it sits in, measured from the surface level
+   *  beside it, and let an open drain draw it in. Returns how far afloat it
+   *  is, as a share of the depth it floats at (0 when not in liquid). */
+  private float(id: number, body: RAPIER.RigidBody, box: Box, mass: number) {
+    const { x, y, cos, sin, hw, hh } = box;
+    const shape = this.shapes.get(id);
+    const half = Math.abs(cos) * hh + Math.abs(sin) * hw;
+    // The can pushes liquid out of its own footprint, so the level is read
+    // just to either side of it.
+    const reach = Math.abs(cos) * hw + Math.abs(sin) * hh + 28;
+    const measured = (this.fluid.surface(x - reach) + this.fluid.surface(x + reach)) / 2;
+    const level = shape?.level === undefined ? measured : shape.level + (measured - shape.level) * Math.min(1, LEVEL_FOLLOW * STEP);
+    if (shape) shape.level = level;
+    const depth = y + half - level;
+    if (depth <= 0) return 0;
+    // How much of the can is under the surface, sampled over its body so
+    // that the lift can act where the can is actually wet.
+    const cell = hw / 2;
+    let wet = 0;
+    for (let k = 0; k < FLOAT_SAMPLES.length; k++) {
+      const lx = FLOAT_SAMPLES[k][0] * hw;
+      const ly = FLOAT_SAMPLES[k][1] * hh;
+      const wy = y + sin * lx + cos * ly;
+      const share = Math.min(1, Math.max(0, (wy + cell - level) / (2 * cell)));
+      sampleWet[k] = share;
+      wet += share;
+    }
+    if (wet <= 0) return 0;
+    const under = wet / FLOAT_SAMPLES.length;
+    // Lift grows with depth and equals the can's weight at the depth it
+    // floats at, so it settles there instead of being thrown past it;
+    // never more than a few times the can's own weight.
+    const floatsAt = Math.max(MIN_FLOAT_DEPTH, Math.min(1, mass / FLOAT_MASS));
+    const lift = mass * Math.min(MAX_LIFT, under / floatsAt);
+    // Only upward: when the screen is tilted the sideways pull is left
+    // on the can, so it drifts to the low side along with the liquid.
+    // Pushing at each wet spot rather than at the middle is what turns a
+    // can: an end that is deeper is lifted harder, so an empty can tips
+    // over and lies flat on the surface instead of hanging at any angle.
+    for (let k = 0; k < FLOAT_SAMPLES.length; k++) {
+      if (sampleWet[k] <= 0) continue;
+      const lx = FLOAT_SAMPLES[k][0] * hw;
+      const ly = FLOAT_SAMPLES[k][1] * hh;
+      body.addForceAtPoint(
+        { x: 0, y: (-Math.max(0, this.gravity.y) / UNIT) * lift * (sampleWet[k] / wet) },
+        { x: (x + cos * lx - sin * ly) / UNIT, y: (y + sin * lx + cos * ly) / UNIT },
+        false,
+      );
+    }
+    // A can afloat near an open drain is drawn in and set turning.
+    const hole = this.fluid.drain;
+    if (hole !== null && Math.abs(hole - x) < DRAIN_DRAW) {
+      const toward = (hole - x) / DRAIN_DRAW;
+      body.addForce({ x: mass * DRAIN_DRAW_ACCEL * toward * (1 - Math.abs(toward)) * 4, y: 0 }, false);
+      body.setAngvel(body.angvel() + Math.sign(toward || 1) * DRAIN_SPIN * (1 - Math.abs(toward)) * STEP, false);
+      // Carried right over the hole by the liquid, it goes down with it.
+      // Only a can that is afloat: one standing on the dry floor stays.
+      if (!this.reported.has(id) && Math.abs(hole - x) < DRAIN_SWALLOW && under >= Math.min(0.5, floatsAt * 0.6)) this.drained.add(id);
+    }
+    return Math.min(1, under / floatsAt);
   }
 
   /** Advance one fixed step. */
@@ -467,6 +555,15 @@ export class Sim {
     this.odd = !this.odd;
     if (this.odd) return;
     this.fluid.step(2 * STEP, this.gravity.x, this.gravity.y);
+  }
+
+  /** Cans the open drain has swallowed since this was last asked. */
+  takeDrained(): number[] {
+    if (this.drained.size === 0) return [];
+    const ids = [...this.drained].filter((id) => this.bodies.has(id));
+    this.drained.clear();
+    for (const id of ids) this.reported.add(id);
+    return ids;
   }
 
   /** Drop cans that left the play area; returns their ids. */

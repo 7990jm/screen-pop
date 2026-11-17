@@ -4,7 +4,9 @@ import { emit, listen } from "@tauri-apps/api/event";
 
 export const ACTIONS = ["summon", "fizzy", "drain", "clear", "panic"] as const;
 export type Action = (typeof ACTIONS)[number];
-export type SlapLevel = "off" | "low" | "mid" | "high";
+/** How easily a hit on the laptop counts as a slap: 0 is off, 1 needs a
+ *  hard blow, 3 is the default, 5 reacts to typing. */
+export type SlapLevel = 0 | 1 | 2 | 3 | 4 | 5;
 
 export type Settings = {
   /** How hard the laptop must be hit to drop cans. */
@@ -35,6 +37,8 @@ export type Settings = {
   /** Which liquid solver runs: "cpu" is the Position Based Fluids one,
    *  "gpu" the MLS-MPM one with far finer liquid (needs WebGPU). */
   fluidEngine: "cpu" | "gpu";
+  /** Marks settings saved since the GPU liquid became the default. */
+  engineDefault: number;
   /** Oldest cans are cleared away beyond this many. */
   maxCans: number;
   /** Key combination per action, e.g. "Control+Alt+KeyE"; empty for none. */
@@ -42,7 +46,7 @@ export type Settings = {
 };
 
 export const DEFAULTS: Settings = {
-  slapLevel: "mid",
+  slapLevel: 3,
   shakeSummon: true,
   haptics: true,
   volume: 0.8,
@@ -55,7 +59,8 @@ export const DEFAULTS: Settings = {
   drinkVolume: 7,
   burstPower: 1,
   evaporation: false,
-  fluidEngine: "cpu",
+  fluidEngine: "gpu",
+  engineDefault: 2,
   maxCans: 200,
   shortcuts: {
     summon: "Control+Alt+KeyE",
@@ -72,6 +77,11 @@ const CHANGED = "settings-changed";
 function read(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<Settings>;
+    // Sensitivity used to be a name ("low", "mid", …); start those over at the default.
+    if (typeof saved.slapLevel !== "number") delete saved.slapLevel;
+    // The GPU liquid became the default (the CPU one bogs down once much
+    // has been poured); a choice saved before that is started over once.
+    if (!(saved as { engineDefault?: number }).engineDefault) delete saved.fluidEngine;
     return { ...DEFAULTS, ...saved, shortcuts: { ...DEFAULTS.shortcuts, ...saved.shortcuts } };
   } catch {
     return structuredClone(DEFAULTS);

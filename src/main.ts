@@ -20,19 +20,21 @@ const SUMMON_REPEAT_MS = 110;
 /** Pressure a can summoned "pre-shaken" starts with. */
 const FIZZY = 0.8;
 
-/** Weakest hit (g) that counts as a slap at each sensitivity. Typing on the
- *  built-in keyboard reaches roughly 0.15 to 0.3 g. */
-const SLAP_FROM: Record<SlapLevel, number> = { off: Infinity, low: 0.9, mid: 0.5, high: 0.25 };
-const SLAP_LABEL: Record<SlapLevel, string> = { off: "끔", low: "낮음", mid: "중간", high: "높음" };
+/** Weakest hit (g) that counts as a slap at each sensitivity, 0 (off) to 5.
+ *  Typing on the built-in keyboard reaches roughly 0.15 to 0.3 g, so the
+ *  top step, which is as low as the detector reports, reacts to typing. */
+const SLAP_FROM = [Infinity, 2.0, 1.4, 0.9, 0.4, 0.12];
+const SLAP_LABEL = ["끔", "1 (아주 세게 쳐야)", "2", "3 (기본)", "4", "5 (타자만 쳐도)"];
 /** How much harder (g) each extra can costs, up to the cap. */
 const SLAP_PER_CAN = 0.3;
 const SLAP_MAX_CANS = 5;
 /** Slaps harder than this drop some pre-shaken cans. */
 const SLAP_FIZZY_FROM = 1.2;
 
-/** Tilt smaller than this is treated as a level desk; larger tilt is capped. */
+/** Tilt smaller than this is treated as a level desk. */
 const TILT_DEADZONE = (3 * Math.PI) / 180;
-const TILT_MAX = (60 * Math.PI) / 180;
+/** Gravity (g) the sensor must see across the screen to trust its direction. */
+const TILT_MIN_G = 0.3;
 /** Only bother the simulation when the tilt has changed this much. */
 const TILT_STEP = (1 * Math.PI) / 180;
 
@@ -160,7 +162,8 @@ async function boot() {
     report("⑧ 때리기", "ok", `민감도 ${SLAP_LABEL[settings.slapLevel]}${Number.isFinite(from) ? ` (${from}g 이상)` : ""}${last}`);
   };
   void listen<string>("slap-level", ({ payload }) => {
-    if (payload in SLAP_FROM) update({ slapLevel: payload as SlapLevel });
+    const level = Number(payload);
+    if (Number.isInteger(level) && level >= 0 && level < SLAP_FROM.length) update({ slapLevel: level as SlapLevel });
   });
   void listen<{ a: number }>("slap", ({ payload: { a } }) => {
     const from = SLAP_FROM[settings.slapLevel];
@@ -191,8 +194,14 @@ async function boot() {
     world.setGravity(Math.sin(roll) * g, Math.cos(roll) * g);
   };
   void listen<{ x: number; y: number; z: number }>("gravity", ({ payload: g }) => {
-    let next = settings.tilt ? Math.atan2(g.x, Math.hypot(g.y, g.z)) * (settings.tiltFlip ? -1 : 1) : 0;
-    next = Math.abs(next) < TILT_DEADZONE ? 0 : Math.sign(next) * Math.min(TILT_MAX, Math.abs(next) - TILT_DEADZONE);
+    // Which way is down across the screen. The sensor sits in the base: x
+    // runs left to right and z up through the keyboard, so the pair gives
+    // the full turn, including the laptop stood on its side (90°) or held
+    // upside down (180°). With the base on end (neither axis sees much
+    // gravity) the direction is not known, and the last one is kept.
+    if (settings.tilt && Math.hypot(g.x, g.z) < TILT_MIN_G) return;
+    let next = settings.tilt ? Math.atan2(g.x, -g.z) * (settings.tiltFlip ? -1 : 1) : 0;
+    next = Math.abs(next) < TILT_DEADZONE ? 0 : Math.sign(next) * (Math.abs(next) - TILT_DEADZONE);
     if (Math.abs(next - roll) < TILT_STEP && (next !== 0 || roll === 0)) return;
     roll = next;
     applyGravity();
