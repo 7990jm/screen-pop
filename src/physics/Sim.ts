@@ -34,6 +34,11 @@ const GRAB_NUDGE = 0.9;
 /** No can may move faster than this (px/s); beyond it contacts are missed
  *  and cans end up wedged inside each other. */
 const MAX_CAN_SPEED = 6500;
+/** Share of its speed a can keeps when let go: THROW_KEEP_MIN when barely
+ *  moving, rising to THROW_KEEP_MAX at THROW_FULL_SPEED (px/s) and above. */
+const THROW_KEEP_MIN = 0.35;
+const THROW_KEEP_MAX = 0.9;
+const THROW_FULL_SPEED = 5000;
 /** Solver passes per step. The default (4) lets cans in a pile sink into
  *  one another under load. */
 const SOLVER_PASSES = 12;
@@ -41,6 +46,11 @@ const SOLVER_PASSES = 12;
  *  second. High enough that a can dropped into a pool settles in a bob or
  *  two instead of bouncing. */
 const LIQUID_DRAG = 9;
+/** Where on a can the liquid's lift is applied, as fractions of its half
+ *  width and half height: two columns of five down its length. */
+const FLOAT_SAMPLES: [number, number][] = [];
+for (const fx of [-0.5, 0.5]) for (const fy of [-0.8, -0.4, 0, 0.4, 0.8]) FLOAT_SAMPLES.push([fx, fy]);
+const sampleWet = new Float32Array(FLOAT_SAMPLES.length);
 /** The most lift a can gets, as a multiple of its own weight. An empty can
  *  weighs a twenty-eighth of the liquid it could displace; uncapped, the
  *  first step under water would fire it into the air. */
@@ -193,7 +203,7 @@ export class Sim {
         }
         break;
       case "release":
-        this.letGo();
+        this.letGo(true);
         break;
       case "kick": {
         const body = this.bodies.get(m.id);
@@ -265,9 +275,19 @@ export class Sim {
     }
   }
 
-  private letGo() {
+  private letGo(thrown = false) {
     if (!this.hand) return;
     const { can, grip, joint } = this.hand;
+    if (thrown) {
+      // A cursor crosses the screen far faster than a hand moves a real
+      // can, so the speed at release is scaled down: a light flick keeps
+      // well under half of it and only a full swing keeps nearly all.
+      const v = can.linvel();
+      const speed = Math.hypot(v.x, v.y) * UNIT;
+      const keep = THROW_KEEP_MIN + (THROW_KEEP_MAX - THROW_KEEP_MIN) * Math.min(1, speed / THROW_FULL_SPEED);
+      can.setLinvel({ x: v.x * keep, y: v.y * keep }, true);
+      can.setAngvel(can.angvel() * keep, true);
+    }
     this.world.removeImpulseJoint(joint, true);
     this.world.removeRigidBody(grip);
     can.setAngularDamping(tuning.freeAngularDamping);
@@ -379,16 +399,43 @@ export class Sim {
       if (shape) shape.level = level;
       const depth = y + half - level;
       body.resetForces(false);
+      body.resetTorques(false);
       if (depth <= 0) continue;
-      const under = Math.min(1, depth / (2 * half));
-      // Lift equal to the weight of the liquid pushed aside, against gravity,
-      // but never more than a few times the can's own weight.
+      // How much of the can is under the surface, sampled over its body so
+      // that the lift can act where the can is actually wet.
+      const cell = hw / 2;
+      let wet = 0;
+      for (let k = 0; k < FLOAT_SAMPLES.length; k++) {
+        const lx = FLOAT_SAMPLES[k][0] * hw;
+        const ly = FLOAT_SAMPLES[k][1] * hh;
+        const wy = y + sin * lx + cos * ly;
+        const share = Math.min(1, Math.max(0, (wy + cell - level) / (2 * cell)));
+        sampleWet[k] = share;
+        wet += share;
+      }
+      if (wet <= 0) continue;
+      const under = wet / FLOAT_SAMPLES.length;
       const mass = shape?.mass ?? body.mass();
       // Lift grows with depth and equals the can's weight at the depth it
-      // floats at, so it settles there instead of being thrown past it.
+      // floats at, so it settles there instead of being thrown past it;
+      // never more than a few times the can's own weight.
       const floatsAt = Math.max(MIN_FLOAT_DEPTH, Math.min(1, mass / FLOAT_MASS));
       const lift = mass * Math.min(MAX_LIFT, under / floatsAt);
-      body.addForce({ x: (-this.gravity.x / UNIT) * lift, y: (-this.gravity.y / UNIT) * lift }, false);
+      // Only upward: when the screen is tilted the sideways pull is left
+      // on the can, so it drifts to the low side along with the liquid.
+      // Pushing at each wet spot rather than at the middle is what turns a
+      // can: an end that is deeper is lifted harder, so an empty can tips
+      // over and lies flat on the surface instead of hanging at any angle.
+      for (let k = 0; k < FLOAT_SAMPLES.length; k++) {
+        if (sampleWet[k] <= 0) continue;
+        const lx = FLOAT_SAMPLES[k][0] * hw;
+        const ly = FLOAT_SAMPLES[k][1] * hh;
+        body.addForceAtPoint(
+          { x: 0, y: (-this.gravity.y / UNIT) * lift * (sampleWet[k] / wet) },
+          { x: (x + cos * lx - sin * ly) / UNIT, y: (y + sin * lx + cos * ly) / UNIT },
+          false,
+        );
+      }
       // A can afloat near an open drain is drawn in and set turning.
       const hole = this.fluid.drain;
       if (hole !== null && Math.abs(hole - x) < DRAIN_DRAW) {
@@ -398,7 +445,10 @@ export class Sim {
       }
       const slow = Math.max(0, 1 - LIQUID_DRAG * Math.min(1, under / floatsAt) * STEP);
       const v = body.linvel();
-      body.setLinvel({ x: v.x * slow, y: v.y * slow }, false);
+      // The liquid drags the can toward its own sideways speed, so a can
+      // afloat is carried along when the pool sloshes.
+      const flow = (this.fluid.flow(x) / UNIT) * Math.min(1, under / floatsAt);
+      body.setLinvel({ x: flow + (v.x - flow) * slow, y: v.y * slow }, false);
       body.setAngvel(body.angvel() * slow, false);
       // A can moving through resting liquid stirs it.
       if (Math.hypot(v.x, v.y) * UNIT > 30) this.fluid.wake();

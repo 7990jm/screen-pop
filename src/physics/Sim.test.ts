@@ -129,7 +129,29 @@ describe("Sim", () => {
     }
     sim.handle({ type: "release" });
     const [can] = cans();
-    expect(can.vx).toBeGreaterThan(700);
+    // It carries on the way the hand was going, at a reduced speed.
+    expect(can.vx).toBeGreaterThan(350);
+  });
+
+  it("throws a lightly flicked can much less far than a hard-thrown one", () => {
+    const flick = (pxPerFrame: number) => {
+      const { sim, cans, run, spawn } = make();
+      spawn(1, 300, 600);
+      sim.handle({ type: "grab", id: 1, localX: 0, localY: 0, x: 300, y: 600 });
+      for (let i = 0; i < 12; i++) {
+        sim.handle({ type: "drag", x: 300 + i * pxPerFrame, y: 600 });
+        run(1 / 60);
+      }
+      const held = cans()[0].vx;
+      sim.handle({ type: "release" });
+      return { held, thrown: cans()[0].vx };
+    };
+    const light = flick(20);
+    const hard = flick(80);
+    // The light flick keeps under half its speed, the hard throw most of it.
+    expect(light.thrown / light.held).toBeLessThan(0.55);
+    expect(hard.thrown / hard.held).toBeGreaterThan(0.75);
+    expect(hard.thrown).toBeGreaterThan(light.thrown * 5);
   });
 
   it("drops cans that leave the play area", () => {
@@ -240,6 +262,35 @@ describe("Sim", () => {
     expect(high - low).toBeLessThan(6);
     // Floating, not resting on the floor.
     expect(high).toBeLessThan(FLOOR - CAN_W / 2 - 10);
+  });
+
+  it("carries a floating empty can to the low side when the screen tilts", () => {
+    for (const dir of [-1, 1]) {
+      const { sim, cans, run, spawn, pour } = make();
+      pour(4, 700, 220, 15);
+      run(4);
+      spawn(1, 900, 600);
+      sim.handle({ type: "mass", id: 1, mass: EMPTY_MASS });
+      run(4);
+      const before = cans()[0].x;
+      const roll = (20 * Math.PI) / 180;
+      sim.handle({ type: "gravity", x: dir * Math.sin(roll) * DEFAULT_GRAVITY, y: Math.cos(roll) * DEFAULT_GRAVITY });
+      run(4);
+      expect((cans()[0].x - before) * dir).toBeGreaterThan(300);
+    }
+  });
+
+  it("lays an empty can flat on the pool whatever angle it lands at", () => {
+    for (const angle of [0, 0.5, 1.1, 2.4]) {
+      const { sim, cans, run, spawn, pour } = make();
+      pour(4, 700, 220, 15);
+      run(4);
+      spawn(1, 900, 640, angle);
+      sim.handle({ type: "mass", id: 1, mass: EMPTY_MASS });
+      run(8);
+      // Lying on its side: the long axis is within about 15 degrees of level.
+      expect(Math.abs(Math.cos(cans()[0].angle))).toBeLessThan(0.27);
+    }
   });
 
   it("brings back a can thrown off the top of the screen", () => {

@@ -21,6 +21,9 @@ const RELAXATION = 0.03;
 /** Blends each particle's velocity toward its neighbours' (XSPH), which
  *  reads as viscosity and keeps the surface from boiling. */
 const VISCOSITY = 0.06;
+/** The same blend deep inside a pool, reached at BULK_NEIGHBOURS neighbours. */
+const BULK_VISCOSITY = 0.75;
+const BULK_NEIGHBOURS = 16;
 /** Surface tension: neighbours further apart than COHESION_REST pull toward each other, up to the kernel radius. In the bulk the
  *  pulls cancel; at a surface they add up to an inward tug, which is what
  *  holds a falling stream together instead of letting it bead. */
@@ -31,7 +34,7 @@ const COHESION = 900;
  *  where the pull would bunch it into beads; it is left alone. */
 const COHESION_NEIGHBOURS = 8;
 const COHESION_MAX = 3200;
-const MAX_NEIGHBOURS = 28;
+const MAX_NEIGHBOURS = 64;
 /** No correction may move a particle further than this in one iteration. */
 const MAX_PUSH = SPACING * 0.6;
 const MAX_SPEED = 2600;
@@ -160,6 +163,9 @@ export class Fluid {
   private cols = 1;
   private rows = 1;
   private surfaceY = new Float32Array(1);
+  private flowSum = new Float32Array(1);
+  private flowN = new Uint16Array(1);
+  private flowX = new Float32Array(1);
   private width = 1;
   private floor = 1;
   private restFor = 0;
@@ -193,6 +199,9 @@ export class Fluid {
     this.surfaceY = new Float32Array(Math.ceil(width / COLUMN) + 1).fill(floor);
     this.slices = Math.ceil(floor / SLICE) + 1;
     this.filled = new Uint8Array(this.surfaceY.length * this.slices);
+    this.flowSum = new Float32Array(this.surfaceY.length);
+    this.flowN = new Uint16Array(this.surfaceY.length);
+    this.flowX = new Float32Array(this.surfaceY.length);
     this.wake();
   }
 
@@ -219,6 +228,12 @@ export class Fluid {
     }
     const c = Math.min(this.surfaceY.length - 1, Math.max(0, Math.floor(x / COLUMN)));
     return Math.min(this.surfaceY[c], this.bed);
+  }
+
+  /** Sideways speed of the pool at x, px/s (0 where it is dry). */
+  flow(x: number) {
+    if (this.external) return 0;
+    return this.flowX[Math.min(this.flowX.length - 1, Math.max(0, Math.floor(x / COLUMN)))];
   }
 
   private toBase(i: number) {
@@ -301,15 +316,43 @@ export class Fluid {
       const cy = Math.min(rows - 1, Math.max(0, Math.floor((py[i] + HEADROOM) / H)));
       let n = 0;
       const base = i * MAX_NEIGHBOURS;
-      for (let gy = Math.max(0, cy - 1); gy <= Math.min(rows - 1, cy + 1) && n < MAX_NEIGHBOURS; gy++)
-        for (let gx = Math.max(0, cx - 1); gx <= Math.min(cols - 1, cx + 1) && n < MAX_NEIGHBOURS; gx++) {
+      // When the list is full the farthest entry gives way to a nearer one.
+      // Simply stopping would keep whichever cells are visited first (left
+      // and above), and a crowded particle would then be pushed right.
+      let far = -1;
+      let farD = 0;
+      for (let gy = Math.max(0, cy - 1); gy <= Math.min(rows - 1, cy + 1); gy++)
+        for (let gx = Math.max(0, cx - 1); gx <= Math.min(cols - 1, cx + 1); gx++) {
           const c = gy * cols + gx;
-          for (let k = cellStart[c]; k < cellStart[c + 1] && n < MAX_NEIGHBOURS; k++) {
+          for (let k = cellStart[c]; k < cellStart[c + 1]; k++) {
             const j = order[k];
             if (j === i) continue;
             const ddx = px[i] - px[j];
             const ddy = py[i] - py[j];
-            if (ddx * ddx + ddy * ddy < H2) near[base + n++] = j;
+            const d = ddx * ddx + ddy * ddy;
+            if (d >= H2) continue;
+            if (n < MAX_NEIGHBOURS) {
+              near[base + n++] = j;
+              far = -1;
+              continue;
+            }
+            if (far < 0) {
+              farD = 0;
+              for (let m = 0; m < n; m++) {
+                const q = near[base + m];
+                const qx = px[i] - px[q];
+                const qy = py[i] - py[q];
+                const qd = qx * qx + qy * qy;
+                if (qd > farD) {
+                  farD = qd;
+                  far = m;
+                }
+              }
+            }
+            if (d < farD) {
+              near[base + far] = j;
+              far = -1;
+            }
           }
         }
       nearCount[i] = n;
@@ -502,8 +545,12 @@ export class Fluid {
       }
       const c = Math.sqrt(cx * cx + cy * cy);
       const ease = c > COHESION_MAX ? COHESION_MAX / c : 1;
-      dx[i] = (n ? (VISCOSITY * ax) / n : 0) + cx * ease * dt;
-      dy[i] = (n ? (VISCOSITY * ay) / n : 0) + cy * ease * dt;
+      // Spray and thin streams stay lively; inside a body of liquid the
+      // velocities are pulled together much harder, which is what stops a
+      // deep or tilted pool from seething.
+      const visc = VISCOSITY + (BULK_VISCOSITY - VISCOSITY) * Math.min(1, n / BULK_NEIGHBOURS);
+      dx[i] = (n ? (visc * ax) / n : 0) + cx * ease * dt;
+      dy[i] = (n ? (visc * ay) / n : 0) + cy * ease * dt;
       const blend = n ? COLOUR_MIX : 0;
       rgbNext[i * 3] = rgb[i * 3] + ((n ? cr / n : 0) - rgb[i * 3]) * blend;
       rgbNext[i * 3 + 1] = rgb[i * 3 + 1] + ((n ? cg / n : 0) - rgb[i * 3 + 1]) * blend;
@@ -560,14 +607,23 @@ export class Fluid {
   }
 
   private measureSurface() {
-    const { surfaceY, filled, slices, x, y, nearCount, count } = this;
+    const { surfaceY, filled, slices, x, y, nearCount, count, flowSum, flowN, flowX } = this;
     const bed = this.bed;
     filled.fill(0);
+    flowSum.fill(0);
+    flowN.fill(0);
     for (let i = 0; i < count; i++) {
       if (nearCount[i] < BODY_NEIGHBOURS) continue;
       const c = Math.min(surfaceY.length - 1, Math.max(0, Math.floor(x[i] / COLUMN)));
       const k = Math.floor((bed - y[i]) / SLICE);
       if (k >= 0 && k < slices) filled[c * slices + k] = 1;
+      flowSum[c] += this.vx[i];
+      flowN[c]++;
+    }
+    for (let c = 0; c < flowX.length; c++) {
+      // Smoothed over time so one fast particle does not yank a can about.
+      const now = flowN[c] ? flowSum[c] / flowN[c] : 0;
+      flowX[c] += (now - flowX[c]) * 0.2;
     }
     for (let c = 0; c < surfaceY.length; c++) {
       const at = c * slices;

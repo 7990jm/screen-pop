@@ -159,9 +159,10 @@ describe("Fluid", () => {
   });
 
   it("does not climb the wall when the screen is tilted", () => {
-    const { points, run, block } = make();
+    const { fluid, points, run, block } = make();
     block(4, 560, 110, 14);
     run(4);
+    fluid.wake();
     let highest = FLOOR;
     for (let i = 0; i < 180; i++) {
       run(1 / 60, GRAVITY * 0.5);
@@ -169,6 +170,25 @@ describe("Fluid", () => {
     }
     // A slosh up the low side is fine; a jet up the wall is not.
     expect(highest).toBeGreaterThan(FLOOR - 420);
+  });
+
+  it("pools the same way whichever side the screen is tilted to", () => {
+    const lean = (dir: number) => {
+      const { fluid, points, run, block } = make();
+      block(4, 560, 110, 14);
+      run(4);
+      fluid.wake();
+      run(5, dir * GRAVITY * 0.5);
+      const pts = points();
+      // Share of the liquid that ends up in the low third.
+      const low = pts.filter((p) => (dir > 0 ? p.x > (WIDTH * 2) / 3 : p.x < WIDTH / 3)).length / pts.length;
+      return low;
+    };
+    const left = lean(-1);
+    const right = lean(1);
+    expect(left).toBeGreaterThan(0.6);
+    expect(right).toBeGreaterThan(0.6);
+    expect(Math.abs(left - right)).toBeLessThan(0.12);
   });
 
   it("removes a share, and clears", () => {

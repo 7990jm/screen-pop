@@ -60,6 +60,53 @@ pub(crate) fn toggle_panic(app: &AppHandle) {
     let _ = app.emit("panic", hidden);
 }
 
+/// The menu-bar glyph: a tall can with a slanted band, drawn here so it
+/// needs no image file. Only the alpha matters; macOS tints it to suit the
+/// menu bar.
+fn tray_icon() -> tauri::image::Image<'static> {
+    const SIZE: usize = 44;
+    let mut rgba = vec![0u8; SIZE * SIZE * 4];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let dx = (fx - 22.0).abs();
+            let lid = (4.0..7.5).contains(&fy) && dx < 7.0;
+            let neck = (7.5..11.0).contains(&fy) && dx < 7.0 + (fy - 7.5);
+            // Body with rounded bottom corners.
+            let body = (11.0..40.0).contains(&fy) && dx < 10.5 && !(fy > 37.0 && dx > 7.5 + (40.0 - fy));
+            // A slanted gap across the body, like a label stripe.
+            let band = (fy - 25.0 + (fx - 22.0) * 0.45).abs() < 2.2;
+            if lid || neck || (body && !band) {
+                let o = (y * SIZE + x) * 4;
+                rgba[o + 3] = 255;
+            }
+        }
+    }
+    tauri::image::Image::new_owned(rgba, SIZE as u32, SIZE as u32)
+}
+
+/// A new menu-bar item is placed at the far left of the others, which on a
+/// crowded bar is behind the notch. Unless the user has already put the
+/// item somewhere themselves, ask for a place near the right-hand end.
+#[cfg(target_os = "macos")]
+fn keep_tray_visible() {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    unsafe {
+        let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let cls = class!(NSString);
+        let key: *mut AnyObject =
+            msg_send![cls, stringWithUTF8String: c"NSStatusItem Preferred Position Item-0".as_ptr()];
+        let existing: *mut AnyObject = msg_send![defaults, objectForKey: key];
+        if existing.is_null() {
+            let _: () = msg_send![defaults, setDouble: 260.0f64, forKey: key];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keep_tray_visible() {}
+
 fn open_settings(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(SETTINGS) {
         let _ = win.show();
@@ -154,8 +201,11 @@ pub fn run() {
                     &item("quit", "종료")?,
                 ],
             )?;
+            keep_tray_visible();
             tauri::tray::TrayIconBuilder::new()
-                .title("🥤")
+                .icon(tray_icon())
+                .icon_as_template(true)
+                .tooltip("Screen Pop")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "settings" => open_settings(app),
@@ -184,6 +234,10 @@ pub fn run() {
                     api.prevent_exit();
                 }
             }
+            // Opening the app again while it is running (Finder, Spotlight,
+            // Launchpad) is a second way to reach the settings.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => open_settings(_app),
             // Launching makes this the active app, which would take the
             // keyboard away from whatever the user was doing. Hand it back.
             #[cfg(target_os = "macos")]
