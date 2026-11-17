@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { sfx } from "./audio/AudioBus";
+import { drainSound, sfx } from "./audio/AudioBus";
 import { hudRect, report, startHud } from "./debug/Hud";
 import { armSelfTest } from "./debug/selftest";
 import { attachPointer } from "./input/Pointer";
@@ -218,10 +218,18 @@ async function boot() {
     unplugged = open;
     world.setPlug(open, hole().x);
     clearInterval(gurgling);
+    drainSound.stop();
     if (!open) return;
-    const gurgle = () => world.wet && sfx.gurgle();
-    gurgle();
-    gurgling = setInterval(gurgle, 900);
+    // The rush lasts as long as there is liquid going down, and ends in a
+    // slurp when the last of it has gone.
+    let flowing = false;
+    const follow = () => {
+      if (world.wet && !flowing) drainSound.start();
+      if (!world.wet && flowing) drainSound.stop(true);
+      flowing = world.wet;
+    };
+    follow();
+    gurgling = setInterval(follow, 200);
   };
   /** Let go of the stopper at `cx`: into the hole if it is close, else it
    *  drops to the floor where it is. */

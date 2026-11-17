@@ -272,12 +272,16 @@ export class World {
   ids() {
     return [...this.cans.keys()];
   }
-  forceCrush(id: number) {
+  /** Open and empty a can without pouring anything out. */
+  emptyCan(id: number) {
     const can = this.cans.get(id)?.can;
     if (!can) return;
     can.open();
     can.pour(1, 100);
     this.send({ type: "mass", id, mass: EMPTY_MASS });
+  }
+  forceCrush(id: number) {
+    this.emptyCan(id);
     this.crush(id, 1);
   }
 
@@ -298,6 +302,11 @@ export class World {
   /** Liquid particles a full can turns into at the current setting. */
   get dropsPerCan() {
     return dropsPerCan(this.particleArea);
+  }
+
+  /** Where every can is. */
+  positions() {
+    return Array.from({ length: this.count }, (_, i) => ({ x: this.state[i * STRIDE + S_X], y: this.state[i * STRIDE + S_Y] }));
   }
 
   /** Screen y of every can. */

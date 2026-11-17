@@ -2,7 +2,7 @@
 // the app with SCREENPOP_SELFTEST=1 and read the "SELFTEST" lines it prints.
 // It also saves pictures of the scene at each stage.
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { CAN_H, CAN_W } from "../physics/protocol";
 import type { World } from "../world/World";
 
@@ -157,6 +157,83 @@ export function armSelfTest(world: World, width: number, floor: number) {
     }
     await wait(1500);
     say(`after sweep: cans=${world.count} liquid=${world.liquid.particles} (expected near 0)`);
+    // --- the same input events a hand would cause -----------------------------
+    // Real trackpad input cannot be synthesised from here, but the events it
+    // turns into can, which exercises every handler from the event onward.
+    const mouse = (type: string, x: number, y: number, on: EventTarget = window) =>
+      on.dispatchEvent(new MouseEvent(type, { clientX: x, clientY: y, button: 0, bubbles: true, cancelable: true }));
+    const stage = document.getElementById("stage")!;
+    const stopper = document.getElementById("stopper")!;
+    const vortex = document.getElementById("vortex")!;
+
+    // Frame rate with a flooded floor.
+    world.clear();
+    await wait(300);
+    for (let i = 0; i < 8; i++) world.spawn(width * (0.2 + i * 0.08), floor - 300, 0, 0, 0.95);
+    await wait(2500);
+    for (const at of world.positions()) world.openAt(at.x, at.y);
+    await wait(2500);
+    let frames = 0;
+    const count = () => {
+      frames++;
+      if (counting) requestAnimationFrame(count);
+    };
+    let counting = true;
+    requestAnimationFrame(count);
+    await wait(3000);
+    counting = false;
+    say(`frame rate flooded (${world.engine}): ${(frames / 3).toFixed(0)} fps with ${world.count} cans, liquid=${world.liquid.particles}`);
+
+    // Drag the stopper out of the drain, then back in.
+    const box = stopper.getBoundingClientRect();
+    const sx = box.x + box.width / 2;
+    const sy = box.y + box.height / 2;
+    mouse("mousedown", sx, sy, stopper);
+    for (let i = 1; i <= 10; i++) {
+      mouse("mousemove", sx + i * 14, sy - i * 10);
+      await wait(16);
+    }
+    mouse("mouseup", sx + 140, sy - 100);
+    await wait(1800);
+    say(`stopper dragged out: whirlpool ${vortex.hidden ? "hidden" : `shown, ${vortex.style.width} wide`}, draining=${world.wet}`);
+    await wait(7000);
+    say(`after draining by drag: wet=${world.wet}`);
+    const out = stopper.getBoundingClientRect();
+    mouse("mousedown", out.x + out.width / 2, out.y + out.height / 2, stopper);
+    mouse("mousemove", sx, sy);
+    mouse("mouseup", sx, sy);
+    await wait(600);
+    const back = stopper.getBoundingClientRect();
+    say(`stopper dragged back: ${Math.abs(back.x + back.width / 2 - sx) < 4 ? "seated in the drain" : "NOT seated"}`);
+
+    // Force-click an empty can: press, then harder.
+    world.clear();
+    await wait(300);
+    world.spawn(width * 0.5, floor - 200);
+    await wait(1800);
+    const target = world.newest()!;
+    const targetId = world.pick(target.x, target.y)!.id;
+    world.emptyCan(targetId);
+    mouse("mousedown", target.x, target.y, stage);
+    for (const force of [1.4, 1.9, 2.4, 3]) {
+      window.dispatchEvent(Object.assign(new Event("webkitmouseforcechanged"), { webkitForce: force }));
+      await wait(120);
+    }
+    mouse("mouseup", target.x, target.y);
+    say(`force click: crushed=${world.newest()?.crushed.toFixed(2)} (expected 1.00)`);
+
+    // Three fingers dragged left and right.
+    for (let i = 0; i < 20; i++) world.spawn(width * (0.15 + i * 0.035), floor - 250);
+    await wait(2500);
+    const before = world.count;
+    for (let i = 0; i < 240; i++) {
+      await emit("fingers", { n: 3, x: 0.5 + 0.35 * Math.sin(i / 6), y: 0.5 });
+      await wait(16);
+    }
+    await emit("fingers", { n: 0, x: 0, y: 0 });
+    await wait(1200);
+    say(`three-finger drag: cans ${before} -> ${world.count}`);
+
     world.clear();
     world.ledgesLocked = false;
     say("done");

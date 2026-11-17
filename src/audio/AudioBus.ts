@@ -55,10 +55,68 @@ export const sfx = {
     noise(0.12, 1800, 500, 0.4, "bandpass");
     noise(0.25, 400, 90, 0.35, "lowpass");
   },
-  /** Liquid running out through the floor. */
-  gurgle: () => {
-    for (let i = 0; i < 5; i++) setTimeout(() => noise(0.16, 300 + Math.random() * 300, 90, 0.3, "bandpass"), i * 150);
-  },
   /** Can landing after a slap. */
   thud: () => noise(0.08, 500, 120, 0.25, "lowpass"),
 };
+
+/** The sound of liquid running down the drain: one continuous rush of
+ *  filtered noise that swells in, wavers slowly like water circling a
+ *  plughole, and ends in a short slurp. (Repeated short bursts sounded like
+ *  gunfire.) */
+export const drainSound = (() => {
+  let running: { source: AudioBufferSourceNode; wobble: OscillatorNode; amp: GainNode; filter: BiquadFilterNode } | null = null;
+  return {
+    start() {
+      const ac = audio();
+      if (running || !ac || ac.state !== "running" || settings.volume <= 0) return;
+      const buffer = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
+      const data = buffer.getChannelData(0);
+      // Brown-ish noise: each sample drifts from the last, for a low rush
+      // rather than a hiss.
+      let last = 0;
+      for (let i = 0; i < data.length; i++) {
+        last = (last + (Math.random() * 2 - 1) * 0.06) * 0.985;
+        data[i] = last * 6;
+      }
+      const source = ac.createBufferSource();
+      source.buffer = buffer;
+      source.loop = true;
+      const filter = ac.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = 420;
+      filter.Q.value = 0.9;
+      // A slow wobble of the filter is the swirl.
+      const wobble = ac.createOscillator();
+      wobble.frequency.value = 2.3;
+      const depth = ac.createGain();
+      depth.gain.value = 150;
+      wobble.connect(depth).connect(filter.frequency);
+      const amp = ac.createGain();
+      amp.gain.setValueAtTime(0.0001, ac.currentTime);
+      amp.gain.exponentialRampToValueAtTime(0.5 * settings.volume, ac.currentTime + 0.5);
+      source.connect(filter).connect(amp).connect(ac.destination);
+      source.start();
+      wobble.start();
+      running = { source, wobble, amp, filter };
+    },
+    /** Fade out; with `slurp`, finish on the last gulp going down. */
+    stop(slurp = false) {
+      const ac = audio();
+      if (!running || !ac) return;
+      const { source, wobble, amp, filter } = running;
+      running = null;
+      const end = ac.currentTime + (slurp ? 0.7 : 0.3);
+      if (slurp) {
+        filter.frequency.cancelScheduledValues(ac.currentTime);
+        filter.frequency.setValueAtTime(filter.frequency.value, ac.currentTime);
+        filter.frequency.exponentialRampToValueAtTime(1100, ac.currentTime + 0.45);
+        filter.Q.setValueAtTime(4, ac.currentTime);
+      }
+      amp.gain.cancelScheduledValues(ac.currentTime);
+      amp.gain.setValueAtTime(Math.max(0.0001, amp.gain.value), ac.currentTime);
+      amp.gain.exponentialRampToValueAtTime(0.0001, end);
+      source.stop(end + 0.05);
+      wobble.stop(end + 0.05);
+    },
+  };
+})();
