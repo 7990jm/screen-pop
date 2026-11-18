@@ -93,7 +93,7 @@ describe("Can", () => {
     expect(can.crush(0.3)).toBe(1);
     expect(can.crush(0.2)).toBe(0);
     expect(can.crushed).toBeCloseTo(0.3);
-    expect(can.crush(1.5)).toBe(3);
+    expect(can.crush(1.5)).toBe(4);
     expect(can.crushed).toBe(1);
   });
 });

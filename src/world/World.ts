@@ -5,7 +5,7 @@ import {
   S_ID, S_VX, S_VY, S_X, S_Y, type Bounds, type FromSim, type ToSim,
 } from "../physics/protocol";
 import { FLUID_INFO, FLUID_STRIDE, PARTICLE_AREA } from "../physics/Fluid";
-import { BRANDS, CRUSH_STYLES } from "../render/CanMesh";
+import { BRANDS, CRUSH_STYLES, crushShare } from "../render/CanMesh";
 import { Renderer } from "../render/Renderer";
 import { buzz, HAPTIC_ALIGNMENT, HAPTIC_GENERIC, HAPTIC_LEVEL_CHANGE } from "../input/haptics";
 import { settings } from "../settings/schema";
@@ -244,7 +244,7 @@ export class World {
     const entry = this.cans.get(id);
     if (!entry) return 0;
     const stands = CRUSH_STYLES[entry.style % CRUSH_STYLES.length].height;
-    return (entry.can.crushed * (1 - stands)) / (1 - CRUSHED_HEIGHT);
+    return (crushShare(entry.can.crushed) * (1 - stands)) / (1 - CRUSHED_HEIGHT);
   }
 
   /** One notch tighter: the fallback for trackpads and mice without force. */
@@ -321,9 +321,9 @@ export class World {
     can.pour(1, 100);
     this.send({ type: "mass", id, mass: EMPTY_MASS });
   }
-  forceCrush(id: number) {
+  forceCrush(id: number, level = 1) {
     this.emptyCan(id);
-    this.crush(id, 1);
+    this.crush(id, level);
   }
 
   /** A picture of the scene as it is now (JPEG bytes). */
@@ -702,7 +702,7 @@ export class World {
       const entry = this.cans.get(this.state[o + S_ID]);
       if (!entry) continue;
       const a = this.state[o + S_ANGLE];
-      const stands = 1 - entry.can.crushed * (1 - CRUSH_STYLES[entry.style % CRUSH_STYLES.length].height);
+      const stands = 1 - crushShare(entry.can.crushed) * (1 - CRUSH_STYLES[entry.style % CRUSH_STYLES.length].height);
       // A crumpled can is drawn a good deal smaller than the box it is
       // simulated as; the liquid is kept out of a correspondingly smaller
       // box, or a ring of empty space shows round the can.

@@ -25,7 +25,7 @@ const RADIUS = DESIGN_W / 2;
 const HALF = DESIGN_H / 2;
 
 /** The wall is cut into rings so it can bow outward when the can swells. */
-const WALL_RINGS = 14;
+const WALL_RINGS = 28;
 const WALL_FROM = -HALF + 12;
 const WALL_TO = HALF - 14;
 /** How far the middle of the wall bows out at full pressure, as a share of
@@ -57,7 +57,7 @@ const PROFILE: [number, number][] = [
 
 const geometry = new THREE.LatheGeometry(
   PROFILE.map(([x, y]) => new THREE.Vector2(x, y)),
-  40,
+  64,
 );
 geometry.computeVertexNormals();
 
@@ -89,6 +89,38 @@ const up = (y: number) => Math.min(1, Math.max(0, (y - WALL_FROM) / (WALL_TO - W
 const dice = (a: number, b: number) => (((a * 73856093) ^ (b * 19349663)) >>> 0) % 1000 / 1000;
 /** 0 at both ends of the wall, 1 in the middle. */
 const belly = (t: number) => Math.sin(Math.PI * t);
+
+/** A thin-walled cylinder pressed from its ends does not fold smoothly: the
+ *  wall snaps into rows of diamond-shaped dents, each row half a diamond
+ *  round from the next (the Yoshimura buckling pattern). This is that
+ *  pattern on the pristine can, as a point's new place: the first thing a
+ *  squeezed can shows, and what gives every crushed shape its creases. */
+const DIAMONDS_ROUND = 5;
+const DIAMOND_ROWS = 4;
+const DIAMOND_DEPTH = 0.3;
+function crumple(x: number, y: number, z: number): [number, number, number] {
+  const t = up(y);
+  if (t <= 0 || t >= 1) return [x, y, z];
+  const v = t * DIAMOND_ROWS;
+  const row = Math.floor(v);
+  const u = (Math.atan2(z, x) / (2 * Math.PI) + 1) * DIAMONDS_ROUND + (row % 2) * 0.5;
+  const col = Math.floor(u);
+  // 1 at the middle of a diamond, 0 along the ridges between them.
+  const inside = Math.max(0, 1 - Math.abs(u - col - 0.5) * 2 - Math.abs(v - row - 0.5) * 2);
+  // No two dents are alike, and the wall holds its shape near both ends.
+  const depth = DIAMOND_DEPTH * (0.45 + 0.55 * dice(row, col % DIAMONDS_ROUND)) * Math.min(1, belly(t) * 1.6);
+  const r = 1 - depth * inside;
+  return [x * r, y, z * r];
+}
+
+/** How far toward its crushed shape a can has gone at each crush level: the
+ *  first presses only dent it, and it gives way more with each one. */
+const GIVES = [0, 0.1, 0.27, 0.5, 0.76, 1];
+export function crushShare(level: number) {
+  const at = Math.min(1, Math.max(0, level)) * (GIVES.length - 1);
+  const i = Math.min(GIVES.length - 2, Math.floor(at));
+  return GIVES[i] + (GIVES[i + 1] - GIVES[i]) * (at - i);
+}
 
 /** The ways a can ends up when it is crushed. Each can gets one at random.
  *  `bend` maps a point of the pristine can to where it ends up fully crushed
@@ -232,7 +264,8 @@ export const CRUSH_STYLES: { name: string; height: number; bend: (x: number, y: 
   const base = geometry.getAttribute("normal");
   const positions: THREE.BufferAttribute[] = [new THREE.BufferAttribute(bulge, 3)];
   const normals: THREE.BufferAttribute[] = [new THREE.BufferAttribute(new Float32Array(at.count * 3), 3)];
-  for (const style of CRUSH_STYLES) {
+  // (Last of them: the dents alone, which every style is seen through.)
+  for (const style of [...CRUSH_STYLES, { bend: crumple }]) {
     const moved = geometry.clone();
     const to = moved.getAttribute("position");
     const delta = new Float32Array(at.count * 3);
@@ -405,10 +438,12 @@ export class CanMesh {
   private spin = FACING + (Math.random() - 0.5) * 0.5;
 
   /** `style` picks which of CRUSH_STYLES this can will crush into. */
+  private crushShown = 0;
+
   constructor(brand: Brand, private readonly style: number) {
     this.material = materialFor(brand).clone();
     this.mesh = new THREE.Mesh(geometry, this.material);
-    this.mesh.morphTargetInfluences = new Array(1 + CRUSH_STYLES.length).fill(0);
+    this.mesh.morphTargetInfluences = new Array(2 + CRUSH_STYLES.length).fill(0);
     this.mouth.visible = false;
     this.mesh.add(this.tab, this.mouth);
     this.mesh.rotation.y = this.spin;
@@ -427,7 +462,13 @@ export class CanMesh {
     const throb = look.swell > 0.45 ? 1 + 0.08 * Math.sin(performance.now() / 45) : 1;
     // Eased so even a lightly shaken can is visibly rounder than a calm one.
     this.mesh.morphTargetInfluences![0] = Math.pow(look.swell, 0.6) * throb;
-    this.mesh.morphTargetInfluences![1 + (this.style % CRUSH_STYLES.length)] = look.crush;
+    // The can snaps to each new crush level rather than sliding to it.
+    this.crushShown += (look.crush - this.crushShown) * Math.min(1, dt * 22);
+    if (Math.abs(look.crush - this.crushShown) < 0.002) this.crushShown = look.crush;
+    const given = crushShare(this.crushShown);
+    this.mesh.morphTargetInfluences![1 + (this.style % CRUSH_STYLES.length)] = given;
+    // Dented all over from the first press; the dents stay as it collapses.
+    this.mesh.morphTargetInfluences![1 + CRUSH_STYLES.length] = Math.min(1, this.crushShown * 2.5);
     this.mouth.visible = look.open;
     // The tab and the opening ride on the lid, wherever crushing takes it.
     const bend = CRUSH_STYLES[this.style % CRUSH_STYLES.length].bend;
@@ -436,7 +477,7 @@ export class CanMesh {
       const bx = vz2;
       const bz = -vx2;
       part.position.set(
-        rest[0] + (bx - rest[0]) * look.crush, rest[1] + (by - rest[1]) * look.crush, rest[2] + (bz - rest[2]) * look.crush,
+        rest[0] + (bx - rest[0]) * given, rest[1] + (by - rest[1]) * given, rest[2] + (bz - rest[2]) * given,
       );
     }
     this.material.color.lerpColors(PLAIN, FLUSH, look.swell * 0.75);

@@ -80,6 +80,16 @@ export function armSelfTest(world: World, width: number, floor: number) {
     for (const id of world.ids()) world.forceCrush(id);
     await wait(2000);
     await shot("03b-crushed-styles", 3600);
+
+    // --- the five steps of a crush, for three of the shapes ---------------------
+    world.clear();
+    await wait(300);
+    for (let row = 0; row < 3; row++)
+      for (let step = 0; step <= 5; step++) world.spawn(width * 0.1 + (row * 6 + step) * 78, floor - 620, 0, 0, 0, [2, 0, 1][row]);
+    await wait(2500);
+    world.ids().forEach((id, i) => { if (i % 6 > 0) world.forceCrush(id, (i % 6) / 5); });
+    await wait(2000);
+    await shot("03c-crush-steps", 3600);
     world.setLedges([], true);
 
     // --- a swollen can, burst by opening it ----------------------------------

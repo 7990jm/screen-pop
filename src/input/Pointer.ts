@@ -1,3 +1,4 @@
+import { CRUSH_STEPS, crushStage } from "../world/Can";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { World } from "../world/World";
@@ -54,7 +55,9 @@ export function attachPointer(target: HTMLElement, world: World) {
   addEventListener("webkitmouseforcechanged", (e) => {
     if (!holding || dragging || heldId === null) return;
     const force = (e as MouseEvent & { webkitForce?: number }).webkitForce ?? 0;
-    if (force > 1.3) world.crush(heldId, (force - 1) / 2);
+    // In five steps, each needing a harder press than the last.
+    const stage = crushStage(force);
+    if (stage > 0) world.crush(heldId, stage / CRUSH_STEPS);
   });
   // Without a force trackpad, each double-click crushes one notch.
   target.addEventListener("dblclick", (e) => {

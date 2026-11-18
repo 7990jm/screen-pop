@@ -31,7 +31,16 @@ export const BURST_FROM = 0.45;
 /** A can swollen past this goes off when a flying can slams into it. */
 export const CHAIN_FROM = 0.3;
 /** A crush is felt and heard each time it passes one of this many steps. */
-export const CRUSH_STEPS = 4;
+export const CRUSH_STEPS = 5;
+/** Trackpad force (1 at a normal click, about 3 pressed as hard as it goes)
+ *  at which each step gives. */
+const CRUSH_FORCES = [1.3, 1.7, 2.1, 2.5, 2.85];
+/** How many steps a press of this force crushes a can to. */
+export function crushStage(force: number) {
+  let stage = 0;
+  while (stage < CRUSH_FORCES.length && force >= CRUSH_FORCES[stage]) stage++;
+  return stage;
+}
 /** How dented a can is straight after bursting. */
 export const BURST_DENT = 0.25;
 
