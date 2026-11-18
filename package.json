@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "tauri": "tauri",
-    "dist": "tauri build && hdiutil create -volname \"Screen Pop\" -srcfolder \"src-tauri/target/release/bundle/macos/Screen Pop.app\" -ov -format UDZO \"src-tauri/target/release/bundle/Screen Pop.dmg\"",
+    "dist": "tauri build && scripts/make-dmg.sh",
     "film": "node scripts/film.mjs"
   },
   "dependencies": {
