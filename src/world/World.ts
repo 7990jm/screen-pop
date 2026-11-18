@@ -43,7 +43,7 @@ const POUR_RAMP = (45 * Math.PI) / 180;
 const THROW_AWAY_CRUSH = 0.5;
 /** Upward speed (px/s) at release that counts as throwing a can away, and
  *  the upward acceleration (px/s²) that then carries it off the screen. */
-const TOSS_SPEED = 1500;
+const TOSS_SPEED = 3000;
 const TOSS_LIFT = 14_000;
 /** On the GPU engine: width (px) of the stream leaving a can's mouth, how
  *  much denser than resting liquid it may be laid down, how far (px) clear
@@ -128,8 +128,12 @@ export class World {
     /** Which engine the worker runs for the cans and the liquid. */
     private readonly simEngine: "rapier" | "lf" = "rapier",
   ) {
-    if (simEngine === "lf") this.particleArea = LF_PARTICLE_AREA;
+    if (simEngine === "lf") {
+      this.particleArea = LF_PARTICLE_AREA;
+    }
     this.renderer = new Renderer(canvas, MAX_PARTICLES);
+    // (Less again than the areas' ratio: this engine's liquid packs tighter under its own weight.)
+    if (simEngine === "lf") this.renderer.liquid.share = (LF_PARTICLE_AREA / PARTICLE_AREA) * 0.7;
     this.sim.onmessage = (e: MessageEvent<FromSim>) => {
       const m = e.data;
       if (m.type === "gone") this.cans.delete(m.id);
@@ -370,6 +374,32 @@ export class World {
       for (let i = 0; i < n; i++) liquid = Math.max(liquid, Math.hypot(this.fluid[i * 7 + 2], this.fluid[i * 7 + 3]));
     }
     return { fastest, which, liquid, airborne: (this.gpu as { airborne?: number } | null)?.airborne ?? 0 };
+  }
+
+  /** How the liquid is drawn (see Liquid.look). */
+  setLook(look: number) {
+    if (this.renderer.liquid.look === look) return;
+    this.renderer.liquid.look = look;
+    this.dirty = true;
+  }
+
+  /** Pour in a pool of mixed drink for trying things out: laid in rows up
+   *  from the floor to `depth` pixels, or as far as the engine's particle
+   *  budget goes. Returns how deep it got. */
+  fill(depth: number) {
+    const gap = Math.sqrt(this.particleArea);
+    const budget = (this.simEngine === "lf" ? MAX_PARTICLES : this.particles) * 0.9 - this.liquid.particles;
+    let made = 0;
+    let reached = 0;
+    for (let y = this.bounds.floor - gap / 2; y > this.bounds.floor - depth && made < budget; y -= gap) {
+      for (let x = gap; x < this.bounds.width - gap && made < budget; x += gap) {
+        this.drops.push(x, y, 0, 0, Math.floor((x / this.bounds.width) * BRANDS.length) % BRANDS.length);
+        made++;
+      }
+      reached = this.bounds.floor - y;
+    }
+    this.dirty = true;
+    return reached;
   }
 
   /** Fade every can away, leaving the liquid (self-test). */

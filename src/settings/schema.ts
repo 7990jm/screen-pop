@@ -39,6 +39,8 @@ export type Settings = {
   /** "lf": LiquidFun (Box2D), which runs the cans and the liquid together, the default. "pool": height-field water with droplets. "flip": FLIP particles (GPU). "gpu": the earlier MLS-MPM solver. "cpu":
    *  the PBF solver, used where WebGPU is missing. */
   fluidEngine: "lf" | "pool" | "flip" | "cpu" | "gpu";
+  /** How the liquid is drawn: clear and tinted by the drink (the default), clear water, or the drinks' full colours. */
+  liquidLook: "glass" | "water" | "drink";
   /** Marks settings saved since the GPU liquid became the default. */
   engineDefault: number;
   /** Oldest cans are cleared away beyond this many. */
@@ -62,6 +64,7 @@ export const DEFAULTS: Settings = {
   burstPower: 1,
   evaporation: false,
   fluidEngine: "lf",
+  liquidLook: "glass",
   engineDefault: 5,
   maxCans: 200,
   shortcuts: {

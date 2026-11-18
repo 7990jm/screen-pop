@@ -149,6 +149,11 @@ const engine = el("select", {},
 engine.addEventListener("change", () => update({ fluidEngine: engine.value as Settings["fluidEngine"] }));
 refreshers.push(() => (engine.value = settings.fluidEngine));
 
+const look = el("select", {},
+  el("option", { value: "glass" }, "투명 (음료 색이 살짝 비침)"), el("option", { value: "water" }, "투명한 물"), el("option", { value: "drink" }, "음료 색 그대로"));
+look.addEventListener("change", () => update({ liquidLook: look.value as Settings["liquidLook"] }));
+refreshers.push(() => (look.value = settings.liquidLook));
+
 const reset = el("button", {}, "기본값으로 되돌리기");
 reset.addEventListener("click", () => {
   update(structuredClone(DEFAULTS));
@@ -188,6 +193,7 @@ app.append(
   slider("maxCans", "최대 캔 수", 20, 400, 10, (v) => `${v}개`, "넘으면 오래된 캔부터 사라집니다"),
 
   el("h2", {}, "음료"),
+  row("음료 모습", "바로 바뀝니다", look),
   row("유체 엔진", "바꾸면 화면이 비워지고 다시 시작합니다", engine),
   slider("drinkVolume", "캔 하나의 음료 양", 1, 10, 0.5, times, "캔 크기 대비 몇 배가 나오는지"),
   toggle("evaporation", "음료 증발", "시간이 지나면 서서히 사라집니다"),

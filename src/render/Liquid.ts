@@ -130,7 +130,7 @@ export class Liquid {
       transparent: true, depthTest: false, depthWrite: false, premultipliedAlpha: true,
       uniforms: {
         map: { value: this.target.texture }, texel: { value: new THREE.Vector2(1, 1) },
-        time: { value: 0 }, fizz: { value: 0 }, px: { value: 1 },
+        time: { value: 0 }, fizz: { value: 0 }, look: { value: 0 }, px: { value: 1 },
       },
       vertexShader: `
         varying vec2 vUv;
@@ -140,6 +140,7 @@ export class Liquid {
         uniform vec2 texel;
         uniform float time;
         uniform float fizz;
+        uniform float look;
         /** Target pixels per screen pixel. */
         uniform float px;
         float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -179,7 +180,22 @@ export class Liquid {
           // (A narrow band: the blurred field rises slowly, and a wide band
           // washed whole pools out to grey.)
           float edge = 1.0 - smoothstep(T, T + 0.035, w);
-          col = mix(col * 0.92, vec3(1.0), edge * 0.3) + shine * 0.5;
+          // How much liquid lies behind this pixel. A thin sheet or stream
+          // is clear and pale, like a poured drink; only a deep pool takes
+          // on its full colour. Drawn in one flat, opaque colour it looked
+          // like pudding.
+          float body = smoothstep(T, T + 0.55, w);
+          col = mix(mix(col, vec3(1.0), 0.4), col * 0.96, body);
+          col = mix(col, vec3(1.0), edge * 0.35) + shine * 0.65;
+          // Clear looks: the liquid is nearly see-through, and what shows it
+          // is light: a bright rim where it thins out and glints on its
+          // surface, as on glass. (1: plain water. 2: with a little of the
+          // drink's colour in it.)
+          float rim = 1.0 - smoothstep(T, T + 0.10, w);
+          if (look > 0.5) {
+            vec3 tint = look > 1.5 ? mix(vec3(0.86, 0.94, 1.0), t.rgb / max(w, 1e-3), 0.45) : vec3(0.84, 0.93, 1.0);
+            col = mix(tint, vec3(1.0), rim * 0.8) + shine * 0.9;
+          }
           if (fizz > 0.01) {
             vec2 p = vUv / texel / px;
             // Carbonation: two sizes of bubble rising through the liquid…
@@ -191,7 +207,8 @@ export class Liquid {
             float froth = 0.55 + 0.45 * hash(floor(p / 3.0) + floor(time * 6.0));
             col = mix(col, vec3(1.0), head * froth * 0.75);
           }
-          float a = inside * ${OPACITY.toFixed(2)};
+          float a = inside * (${(OPACITY * 0.5).toFixed(2)} + ${(OPACITY * 0.42).toFixed(2)} * body);
+          if (look > 0.5) a = inside * clamp((look > 1.5 ? 0.2 + 0.22 * body : 0.1 + 0.14 * body) + 0.45 * rim + shine * 0.6, 0.0, 1.0);
           gl_FragColor = vec4(col * a, a);
         }`,
     });
@@ -233,6 +250,14 @@ export class Liquid {
     this.screen.add(this.quad);
   }
 
+  /** How much each particle counts for, against the particles this was
+   *  tuned on. An engine with finer particles packs more of them into the
+   *  same pool; at full weight their sum ran off the top of what the
+   *  off-screen layer can hold, and every colour came out white. */
+  share = 1;
+  /** 0: the drinks' own colours. 1: clear water. 2: clear, tinted by the drink. */
+  look = 0;
+
   resize(width: number, height: number, pixelRatio: number) {
     const scale = pixelRatio * DETAIL;
     const w = Math.max(1, Math.round(width * scale));
@@ -259,7 +284,7 @@ export class Liquid {
         by *= SMEAR_MAX / length;
       }
       const stretch = Math.min(1, length / SMEAR_MAX);
-      const weight = 1 / SMEAR + (SMEAR_WEIGHT - 1 / SMEAR) * stretch;
+      const weight = (1 / SMEAR + (SMEAR_WEIGHT - 1 / SMEAR) * stretch) * this.share;
       for (let k = 0; k < SMEAR; k++) {
         const at = (i * SMEAR + k) * 3;
         const back = k / (SMEAR - 1);
@@ -295,6 +320,7 @@ export class Liquid {
     this.fizz = Math.max(this.fizz * Math.exp(-dt / FIZZ_FADE), stirred, poured);
     if (count === 0 && !this.base.visible) this.fizz = 0;
     this.composite.uniforms.fizz.value = this.fizz;
+    this.composite.uniforms.look.value = this.look;
     this.composite.uniforms.time.value = now % 1000;
     this.visible = count > 0 || this.base.visible;
   }

@@ -10,9 +10,9 @@ export type Brand = { name: string; body: string; accent: string; text: string; 
  *  the tall energy-drink shape with a dark, neon-accented look.
  *  Licensed artwork is meant to replace these later. */
 export const BRANDS: Brand[] = [
-  { name: "VOLT", body: "#0b0e0b", accent: "#7dff3a", text: "#7dff3a", drink: 0x8cf520 },
-  { name: "BLAZE", body: "#160f0d", accent: "#ff5a1c", text: "#ff8a2a", drink: 0xff7410 },
-  { name: "ARCTIC", body: "#eef4f8", accent: "#2a7bff", text: "#1d5fd6", drink: 0x38b4ff },
+  { name: "VOLT", body: "#0b0e0b", accent: "#7dff3a", text: "#7dff3a", drink: 0xcfdc52 },
+  { name: "BLAZE", body: "#160f0d", accent: "#ff5a1c", text: "#ff8a2a", drink: 0xf0a43c },
+  { name: "ARCTIC", body: "#eef4f8", accent: "#2a7bff", text: "#1d5fd6", drink: 0x8ccfee },
 ];
 
 // The mesh is built at design size and scaled down when drawn.

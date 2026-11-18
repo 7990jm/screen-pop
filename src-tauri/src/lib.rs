@@ -42,6 +42,18 @@ fn save_shot(name: String, bytes: Vec<u8>) -> Result<String, String> {
 
 /// Lets a scripted run pick the liquid engine without touching the saved
 /// preferences: SCREENPOP_ENGINE=gpu or cpu.
+/// A liquid look to use instead of the saved one (for comparing them).
+#[tauri::command]
+fn look_override() -> Option<String> {
+    std::env::var("SCREENPOP_LOOK").ok()
+}
+
+/// Whether to start with a pool already poured in, for trying the liquid.
+#[tauri::command]
+fn start_filled() -> bool {
+    std::env::var_os("SCREENPOP_FILL").is_some()
+}
+
 #[tauri::command]
 fn engine_override() -> Option<String> {
     std::env::var("SCREENPOP_ENGINE").ok()
@@ -159,6 +171,8 @@ pub fn run() {
             diag,
             save_shot,
             engine_override,
+            start_filled,
+            look_override,
             overlay::layout,
             clickthrough::set_hit_regions,
             clickthrough::set_drag_lock,
@@ -224,6 +238,7 @@ pub fn run() {
                     )?,
                     &PredefinedMenuItem::separator(app)?,
                     &item("hud", "검증 패널 (개발용)")?,
+                    &item("fill", "물 채우기 (시험용)")?,
                     &item("lab", "물 시험 화면 (LiquidFun)")?,
                     &item("quit", "종료")?,
                 ],

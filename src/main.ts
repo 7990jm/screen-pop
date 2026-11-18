@@ -104,6 +104,16 @@ async function boot() {
   let engineAtStart = settings.fluidEngine;
   world.extraRegions = () => [...hudRect(), ...rectOf(guide), ...rectOf(stopper)];
   attachPointer(canvas, world);
+  const LOOKS = { drink: 0, water: 1, glass: 2 } as const;
+  let lookOverride: string | null = null;
+  const applyLook = () => world.setLook(LOOKS[(lookOverride ?? settings.liquidLook) as keyof typeof LOOKS] ?? 2);
+  void invoke<string | null>("look_override").then((v) => { lookOverride = v; applyLook(); });
+  setInterval(applyLook, 1000);
+  // For trying the liquid out: fill the floor to half the screen's height,
+  // or as deep as the engine can manage (tray menu, or SCREENPOP_FILL=1).
+  const fill = () => void invoke("diag", { msg: `filled to ${world.fill(layout.floor / 2).toFixed(0)} px of ${(layout.floor / 2).toFixed(0)} asked` });
+  void listen("fill", fill);
+  void invoke<boolean>("start_filled").then((yes) => { if (yes) setTimeout(fill, 1500); });
   startHud(hud, () => world.invalidate());
 
   // --- first-run guide ------------------------------------------------------
