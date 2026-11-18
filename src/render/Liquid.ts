@@ -191,10 +191,30 @@ export class Liquid {
           // is light: a bright rim where it thins out and glints on its
           // surface, as on glass. (1: plain water. 2: with a little of the
           // drink's colour in it.)
-          float rim = 1.0 - smoothstep(T, T + 0.10, w);
-          if (look > 0.5) {
+          float rim = 1.0 - smoothstep(T, T + 0.05, w);
+          // Which way the surface faces: 1 where it faces up the screen.
+          float facingUp = clamp((d - u) * 30.0, 0.0, 1.0);
+          // A band just inside the rim, darker than the rest: light bending
+          // through the thick edge of a piece of glass. It is what makes the
+          // liquid read as having thickness, and shows it on a pale desktop,
+          // where a white rim alone disappears.
+          float bevel = smoothstep(T + 0.03, T + 0.10, w) * (1.0 - smoothstep(T + 0.10, T + 0.32, w));
+          if (look > 2.5) {
+            // Cloudy: how poured energy drinks are described, milky and
+            // bright rather than clear or flat. The mixed colour is pushed
+            // back out from grey so that two drinks meeting stay lively.
+            vec3 pure = t.rgb / max(w, 1e-3);
+            float grey = dot(pure, vec3(0.3, 0.59, 0.11));
+            pure = clamp(mix(vec3(grey), pure, 1.15), 0.0, 1.0);
+            // Paler where it is thin, fuller in a deep pool.
+            col = mix(pure, vec3(1.0), 0.5 - 0.28 * body);
+            col = mix(col, col * 0.6, bevel * 0.35);
+            col = mix(col, vec3(1.0), rim * (0.5 + 0.5 * facingUp)) + shine * 0.7;
+          } else if (look > 0.5) {
             vec3 tint = look > 1.5 ? mix(vec3(0.86, 0.94, 1.0), t.rgb / max(w, 1e-3), 0.45) : vec3(0.84, 0.93, 1.0);
-            col = mix(tint, vec3(1.0), rim * 0.8) + shine * 0.9;
+            col = mix(tint, tint * 0.35, bevel * 0.6);
+            // The rim is brightest along the top: the line of the surface.
+            col = mix(col, vec3(1.0), rim * (0.55 + 0.45 * facingUp)) + shine * 0.9;
           }
           if (fizz > 0.01) {
             vec2 p = vUv / texel / px;
@@ -208,7 +228,8 @@ export class Liquid {
             col = mix(col, vec3(1.0), head * froth * 0.75);
           }
           float a = inside * (${(OPACITY * 0.5).toFixed(2)} + ${(OPACITY * 0.42).toFixed(2)} * body);
-          if (look > 0.5) a = inside * clamp((look > 1.5 ? 0.2 + 0.22 * body : 0.1 + 0.14 * body) + 0.45 * rim + shine * 0.6, 0.0, 1.0);
+          if (look > 2.5) a = inside * clamp(0.5 + 0.28 * body + rim * 0.4 * facingUp + shine * 0.5, 0.0, 1.0);
+          else if (look > 0.5) a = inside * clamp((look > 1.5 ? 0.18 + 0.2 * body : 0.08 + 0.12 * body) + rim * (0.3 + 0.55 * facingUp) + bevel * 0.2 + shine * 0.6, 0.0, 1.0);
           gl_FragColor = vec4(col * a, a);
         }`,
     });
@@ -255,7 +276,7 @@ export class Liquid {
    *  same pool; at full weight their sum ran off the top of what the
    *  off-screen layer can hold, and every colour came out white. */
   share = 1;
-  /** 0: the drinks' own colours. 1: clear water. 2: clear, tinted by the drink. */
+  /** 0: the drinks' own colours. 1: clear water. 2: clear, tinted by the drink. 3: cloudy and bright, as poured energy drinks look. */
   look = 0;
 
   resize(width: number, height: number, pixelRatio: number) {

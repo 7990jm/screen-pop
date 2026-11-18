@@ -104,9 +104,9 @@ async function boot() {
   let engineAtStart = settings.fluidEngine;
   world.extraRegions = () => [...hudRect(), ...rectOf(guide), ...rectOf(stopper)];
   attachPointer(canvas, world);
-  const LOOKS = { drink: 0, water: 1, glass: 2 } as const;
+  const LOOKS = { drink: 0, water: 1, glass: 2, cloudy: 3 } as const;
   let lookOverride: string | null = null;
-  const applyLook = () => world.setLook(LOOKS[(lookOverride ?? settings.liquidLook) as keyof typeof LOOKS] ?? 2);
+  const applyLook = () => world.setLook(LOOKS[(lookOverride ?? settings.liquidLook) as keyof typeof LOOKS] ?? 3);
   void invoke<string | null>("look_override").then((v) => { lookOverride = v; applyLook(); });
   setInterval(applyLook, 1000);
   // For trying the liquid out: fill the floor to half the screen's height,

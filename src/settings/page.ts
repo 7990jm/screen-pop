@@ -150,7 +150,7 @@ engine.addEventListener("change", () => update({ fluidEngine: engine.value as Se
 refreshers.push(() => (engine.value = settings.fluidEngine));
 
 const look = el("select", {},
-  el("option", { value: "glass" }, "투명 (음료 색이 살짝 비침)"), el("option", { value: "water" }, "투명한 물"), el("option", { value: "drink" }, "음료 색 그대로"));
+  el("option", { value: "cloudy" }, "실제 음료처럼 (뿌옇고 밝게)"), el("option", { value: "glass" }, "투명 (음료 색이 살짝 비침)"), el("option", { value: "water" }, "투명한 물"), el("option", { value: "drink" }, "음료 색 그대로"));
 look.addEventListener("change", () => update({ liquidLook: look.value as Settings["liquidLook"] }));
 refreshers.push(() => (look.value = settings.liquidLook));
 

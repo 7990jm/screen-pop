@@ -40,7 +40,7 @@ export type Settings = {
    *  the PBF solver, used where WebGPU is missing. */
   fluidEngine: "lf" | "pool" | "flip" | "cpu" | "gpu";
   /** How the liquid is drawn: clear and tinted by the drink (the default), clear water, or the drinks' full colours. */
-  liquidLook: "glass" | "water" | "drink";
+  liquidLook: "cloudy" | "glass" | "water" | "drink";
   /** Marks settings saved since the GPU liquid became the default. */
   engineDefault: number;
   /** Oldest cans are cleared away beyond this many. */
@@ -64,8 +64,8 @@ export const DEFAULTS: Settings = {
   burstPower: 1,
   evaporation: false,
   fluidEngine: "lf",
-  liquidLook: "glass",
-  engineDefault: 5,
+  liquidLook: "cloudy",
+  engineDefault: 6,
   maxCans: 200,
   shortcuts: {
     summon: "Control+Alt+KeyE",
@@ -86,8 +86,9 @@ function read(): Settings {
     if (typeof saved.slapLevel !== "number") delete saved.slapLevel;
     // The GPU liquid became the default (the CPU one bogs down once much
     // has been poured); a choice saved before that is started over once.
-    if (((saved as { engineDefault?: number }).engineDefault ?? 0) < 5) {
+    if (((saved as { engineDefault?: number }).engineDefault ?? 0) < 6) {
       delete saved.fluidEngine;
+      delete saved.liquidLook;
       delete (saved as { engineDefault?: number }).engineDefault;
     }
     return { ...DEFAULTS, ...saved, shortcuts: { ...DEFAULTS.shortcuts, ...saved.shortcuts } };

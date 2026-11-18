@@ -9,10 +9,15 @@ export type Brand = { name: string; body: string; accent: string; text: string; 
 /** Fictional brands only: no real trademarks or logos. The can itself is
  *  the tall energy-drink shape with a dark, neon-accented look.
  *  Licensed artwork is meant to replace these later. */
+// The drinks' colours follow how reviewers describe real energy drinks poured
+// into a glass (energydrinkmania.net, opened 2026-11-18): "light, slightly
+// cloudy lime green", "almost opaque with an orange color", "cloudy light
+// blue ... almost like it's glowing". The hex values are our reading of those
+// words, not measured from anything.
 export const BRANDS: Brand[] = [
-  { name: "VOLT", body: "#0b0e0b", accent: "#7dff3a", text: "#7dff3a", drink: 0xcfdc52 },
-  { name: "BLAZE", body: "#160f0d", accent: "#ff5a1c", text: "#ff8a2a", drink: 0xf0a43c },
-  { name: "ARCTIC", body: "#eef4f8", accent: "#2a7bff", text: "#1d5fd6", drink: 0x8ccfee },
+  { name: "VOLT", body: "#0b0e0b", accent: "#7dff3a", text: "#7dff3a", drink: 0xc4ea5e },
+  { name: "BLAZE", body: "#160f0d", accent: "#ff5a1c", text: "#ff8a2a", drink: 0xff9a3c },
+  { name: "ARCTIC", body: "#eef4f8", accent: "#2a7bff", text: "#1d5fd6", drink: 0x8fd6ff },
 ];
 
 // The mesh is built at design size and scaled down when drawn.
