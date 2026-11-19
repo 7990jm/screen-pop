@@ -24,9 +24,21 @@ import { STEP, tuning } from "./Sim";
 /** Radius of a liquid particle, px. Smaller looks finer and costs more:
  *  measured at this screen size, about 5,700 particles of radius 5 take
  *  4.4 ms a step and 11,500 of radius 3.5 take 10.7 ms. */
-export const LF_PARTICLE_RADIUS = 8;
-/** Liquid (px²) one particle stands for: they sit about 1.5 radii apart. */
-export const LF_PARTICLE_AREA = (LF_PARTICLE_RADIUS * 1.5) ** 2;
+/** Radius of a liquid particle, px, and the liquid it stands for (they sit
+ *  about 1.5 radii apart). The engine's cost goes with how many particles
+ *  there are, not their size, so the size is set by the screen: at 8 px on
+ *  a 1800 × 1100 play area, the live cap fills about half of it. A larger
+ *  screen gets larger particles, so it fills as far at the same cost. */
+export let LF_PARTICLE_RADIUS = 8;
+export let LF_PARTICLE_AREA = (LF_PARTICLE_RADIUS * 1.5) ** 2;
+const REFERENCE_AREA = 1800 * 1100;
+/** Size the particles for a play area. Call before the engine or the app
+ *  uses them (each thread has its own copy of this module). */
+export function sizeLiquidFor(width: number, floor: number) {
+  const r = 8 * Math.sqrt((width * floor) / REFERENCE_AREA);
+  LF_PARTICLE_RADIUS = Math.min(12, Math.max(6, Math.round(r * 2) / 2));
+  LF_PARTICLE_AREA = (LF_PARTICLE_RADIUS * 1.5) ** 2;
+}
 /** The engine is stepped at half the rate the worker ticks, with this many
  *  passes over the cans' velocities and positions and over the particles. */
 const LIQUID_STEP = 2 * STEP;
@@ -70,7 +82,7 @@ const ICE_BIT = 4;
 const TIP_MELT = 0.2;
 const STEADY_BEFORE_FREEZE = 1.5;
 /** Dots drawn across a frozen cell, each way. */
-const ICE_DOTS = Math.round(DEPTH_CELL / Math.sqrt(LF_PARTICLE_AREA));
+const ICE_DOTS = 3;
 /** How hard the hand pulls a held can toward the cursor: the frequency (Hz)
  *  and damping ratio of the spring between them. */
 const HAND_HZ = 9;
@@ -197,6 +209,7 @@ export class LfSim {
     this.lastSpeed = new Float32Array(Math.floor(this.fluid.length / FLUID_STRIDE));
     this.palette = init.palette;
     this.bounds = init.bounds;
+    sizeLiquidFor(init.bounds.width, init.bounds.floor);
     this.gravity = { x: 0, y: init.gravity };
     this.world = new b.b2World(new b.b2Vec2(0, init.gravity / UNIT));
     this.ground = this.world.CreateBody(new b.b2BodyDef());

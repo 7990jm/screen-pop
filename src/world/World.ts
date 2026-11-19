@@ -12,7 +12,7 @@ import { buzz, HAPTIC_ALIGNMENT, HAPTIC_GENERIC, HAPTIC_LEVEL_CHANGE } from "../
 import { settings } from "../settings/schema";
 import { bump } from "../settings/stats";
 import type { GpuLedge, LiquidEngine } from "../gpu/MpmFluid";
-import { LF_PARTICLE_AREA } from "../physics/LfSim";
+import { LF_PARTICLE_AREA, sizeLiquidFor } from "../physics/LfSim";
 import { Can, CHAIN_FROM, CRUSH_STEPS, SHAKE_THRESHOLD } from "./Can";
 
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -168,6 +168,7 @@ export class World {
     private readonly simEngine: "rapier" | "lf" = "rapier",
   ) {
     if (simEngine === "lf") {
+      sizeLiquidFor(bounds.width, bounds.floor);
       this.particleArea = LF_PARTICLE_AREA;
     }
     this.renderer = new Renderer(canvas, MAX_PARTICLES);
