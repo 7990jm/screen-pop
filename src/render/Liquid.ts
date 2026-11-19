@@ -170,6 +170,7 @@ export class Liquid {
         // Two drinks met: their colours averaged come out greyer and darker
         // than either (lime and orange go to mud). Keep the averaged hue but
         // give back the saturation and brightness the drinks have.
+        const vec3 ONE_DRINK = vec3(0.77, 0.92, 0.37);
         vec3 vivid(vec3 c) {
           float mx = max(c.r, max(c.g, c.b));
           float mn = min(c.r, min(c.g, c.b));
@@ -182,7 +183,9 @@ export class Liquid {
           float w = t.a;
           float inside = smoothstep(T - 0.02, T + 0.015, w);
           if (inside <= 0.0) discard;
-          vec3 col = vivid(t.rgb / max(w, 1e-3));
+          // All the liquid in one colour: drinks mixed together looked muddy
+          // however they were blended (the user's call, 2026-11-19).
+          vec3 col = ONE_DRINK;
           // The slope of the summed field stands in for a surface normal.
           float l = texture2D(map, vUv - vec2(texel.x, 0.0)).a;
           float r = texture2D(map, vUv + vec2(texel.x, 0.0)).a;
@@ -217,7 +220,7 @@ export class Liquid {
             // Cloudy: how poured energy drinks are described, milky and
             // bright rather than clear or flat. The mixed colour is pushed
             // back out from grey so that two drinks meeting stay lively.
-            vec3 pure = t.rgb / max(w, 1e-3);
+            vec3 pure = ONE_DRINK;
             float grey = dot(pure, vec3(0.3, 0.59, 0.11));
             pure = clamp(mix(vec3(grey), pure, 1.15), 0.0, 1.0);
             // Paler where it is thin, fuller in a deep pool.
@@ -225,7 +228,7 @@ export class Liquid {
             col = mix(col, col * 0.6, bevel * 0.35);
             col = mix(col, vec3(1.0), rim * (0.5 + 0.5 * facingUp)) + shine * 0.7;
           } else if (look > 0.5) {
-            vec3 tint = look > 1.5 ? mix(vec3(0.86, 0.94, 1.0), vivid(t.rgb / max(w, 1e-3)), 0.45) : vec3(0.84, 0.93, 1.0);
+            vec3 tint = look > 1.5 ? mix(vec3(0.86, 0.94, 1.0), ONE_DRINK, 0.45) : vec3(0.84, 0.93, 1.0);
             col = mix(tint, tint * 0.35, bevel * 0.6);
             // The rim is brightest along the top: the line of the surface.
             col = mix(col, vec3(1.0), rim * (0.55 + 0.45 * facingUp)) + shine * 0.9;
@@ -290,6 +293,9 @@ export class Liquid {
    *  same pool; at full weight their sum ran off the top of what the
    *  off-screen layer can hold, and every colour came out white. */
   share = 1;
+  /** Blob size against the default, for engines whose particles sit wider
+   *  apart (set before the first resize). */
+  blobScale = 1;
   /** 0: the drinks' own colours. 1: clear water. 2: clear, tinted by the drink. 3: cloudy and bright, as poured energy drinks look. */
   look = 0;
 
@@ -298,7 +304,7 @@ export class Liquid {
     const w = Math.max(1, Math.round(width * scale));
     const h = Math.max(1, Math.round(height * scale));
     for (const t of [this.target, this.scratch, ...this.history]) t.setSize(w, h);
-    this.pointMaterial.uniforms.size.value = BLOB_RADIUS * 2 * scale;
+    this.pointMaterial.uniforms.size.value = BLOB_RADIUS * this.blobScale * 2 * scale;
     this.composite.uniforms.texel.value.set(1 / this.target.width, 1 / this.target.height);
     this.composite.uniforms.px.value = scale;
   }

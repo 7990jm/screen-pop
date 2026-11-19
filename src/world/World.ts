@@ -174,6 +174,12 @@ export class World {
     this.renderer = new Renderer(canvas, MAX_PARTICLES);
     // (Less again than the areas' ratio: this engine's liquid packs tighter under its own weight.)
     if (simEngine === "lf") this.renderer.liquid.share = (LF_PARTICLE_AREA / PARTICLE_AREA) * 0.45;
+    // Particles sized for a large screen sit wider apart: blobs grow with
+    // them (sized to look right at 12 px spacing), or the liquid shows dots.
+    if (simEngine === "lf") {
+      this.renderer.liquid.blobScale = Math.max(1, Math.sqrt(LF_PARTICLE_AREA) / 12);
+      this.renderer.resize();
+    }
     this.sim.onmessage = (e: MessageEvent<FromSim>) => {
       const m = e.data;
       if (m.type === "gone") this.cans.delete(m.id);
