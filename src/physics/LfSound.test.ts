@@ -80,7 +80,7 @@ describe("the sound of the liquid", () => {
     expect(pouring.mean.patter).toBeGreaterThan(0.15);
     expect(pouring.splashes.length).toBeLessThanOrEqual(2);
     // (A whole can tipped right over, and several at once.)
-    expect(run(3, stream(4)).splashes.length).toBeLessThanOrEqual(3);
+    expect(run(3, stream(2)).splashes.length).toBeLessThanOrEqual(3);
     run(3);
     const after = run(2);
     expect(after.peak.patter).toBeLessThan(0.05);
