@@ -15,6 +15,7 @@ import { FLUID_STRIDE, F_BASE, F_COUNT, F_DRAINING, F_FUNNEL, F_LOAD, F_RGB, F_S
 import {
   CAN_H, CAN_W, CRUSHED_HEIGHT, MAX_CANS, M_COUNT, M_FRAME, STRIDE, SWOLLEN_WIDTH, S_ANGLE, S_ID, S_VX, S_VY, S_X, S_Y, UNIT,
   type Bounds, type FromSim, type ToSim,
+  FULL_MASS,
 } from "./protocol";
 import { DEPTH_CELL, Depths } from "./Depths";
 import { DEEP_CELL, Deep } from "./Deep";
@@ -95,6 +96,14 @@ const LEDGE_HALF = 5;
 /** Liquid slower than this (px/s) for this long (s) counts as at rest. */
 /** Scale on a can's weight when it is turned into a density (see `density`). */
 const CAN_DENSITY = 1.3;
+/** An opened can lying in the liquid fills through its mouth and sinks:
+ *  seconds to fill, and to run out again once lifted clear. A sealed can
+ *  (at full weight) is heavy enough to sink as it is. */
+const FLOOD_TIME = 5;
+const EMPTY_TIME = 1.5;
+/** Particles touching a can from which it counts as pushed right under
+ *  (a can floating on top touches fewer). */
+const FLOOD_FROM = 25;
 /** Drag (per second) on a can fully in the liquid, the number of particles
  *  touching it that counts as fully in, and the size of one of the engine's
  *  particle-body contact records in 4-byte words. */
@@ -116,7 +125,7 @@ type Init = Extract<ToSim, { type: "init" }>;
 // handful used here are spelled out by use instead.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type B2 = any;
-type CanBody = { body: B2; fixture: B2; crush: number; swell: number; mass: number; hw: number; hh: number };
+type CanBody = { body: B2; fixture: B2; crush: number; swell: number; mass: number; hw: number; hh: number; flooded?: number; shownFlood?: number };
 
 let b: B2;
 
@@ -285,7 +294,8 @@ export class LfSim {
    *  takes up, scaled so that a full, unopened can is a little denser than
    *  the drink and sinks, while an empty one rides high. */
   private density(can: CanBody) {
-    return (can.mass * CAN_DENSITY) / ((4 * can.hw * can.hh) / (UNIT * UNIT));
+    const mass = can.mass + Math.max(0, FULL_MASS - can.mass) * (can.flooded ?? 0);
+    return (mass * CAN_DENSITY) / ((4 * can.hw * can.hh) / (UNIT * UNIT));
   }
 
   /** Give a can the outline for how crushed and swollen it is, weighing
@@ -1036,6 +1046,21 @@ export class LfSim {
         if (speed > SPLASH_FROM) plunge += (wet - was) * speed * PLUNGE;
       }
       can.body.SetLinearDamping(LIQUID_DRAG * wet);
+      // An opened can takes in liquid while under, and lets it out again
+      // when lifted clear.
+      if (can.mass < FULL_MASS * 0.95) {
+        const was = can.flooded ?? 0;
+        const touch = touching.get(b.getPointer(can.body)) ?? 0;
+        const now = touch >= FLOOD_FROM ? Math.min(1, was + LIQUID_STEP / FLOOD_TIME) : wet < 0.1 ? Math.max(0, was - LIQUID_STEP / EMPTY_TIME) : was;
+        if (Math.abs(now - was) > 1e-6) {
+          can.flooded = now;
+          if (Math.abs(now - (can.shownFlood ?? 0)) > 0.05 || now === 0 || now === 1) {
+            can.shownFlood = now;
+            can.fixture.SetDensity(this.density(can));
+            can.body.ResetMassData();
+          }
+        }
+      }
       if (this.hand?.can !== can) can.body.SetAngularDamping(tuning.freeAngularDamping + LIQUID_DRAG * 0.6 * wet);
     }
     return plunge;
