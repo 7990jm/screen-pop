@@ -76,7 +76,7 @@ beforeAll(async () => {
 describe("the sound of the liquid", () => {
   it("patters under a poured stream without a string of separate splashes, and falls silent after", () => {
     const { run, stream } = make();
-    const pouring = run(2, stream(1.5));
+    const pouring = run(2, stream(0.75) /* drops a step: each is four times the liquid it was */);
     expect(pouring.mean.patter).toBeGreaterThan(0.15);
     expect(pouring.splashes.length).toBeLessThanOrEqual(2);
     // (A whole can tipped right over, and several at once.)

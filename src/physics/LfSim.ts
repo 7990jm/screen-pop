@@ -32,7 +32,7 @@ const LIQUID_STEP = 2 * STEP;
 const VELOCITY_PASSES = 8;
 const POSITION_PASSES = 3;
 const PARTICLE_PASSES = 4;
-const LF_PRESSURE = 0.25;
+const LF_PRESSURE = 0.1;
 const ESCAPE_MARGIN = 400;
 /** Most particles simulated at once. The deep part of a pool is not
  *  simulated (see Depths), so this bounds the liquid near surfaces and in
