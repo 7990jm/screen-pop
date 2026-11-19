@@ -167,12 +167,22 @@ export class Liquid {
         }
         varying vec2 vUv;
         const float T = ${THRESHOLD.toFixed(3)};
+        // Two drinks met: their colours averaged come out greyer and darker
+        // than either (lime and orange go to mud). Keep the averaged hue but
+        // give back the saturation and brightness the drinks have.
+        vec3 vivid(vec3 c) {
+          float mx = max(c.r, max(c.g, c.b));
+          float mn = min(c.r, min(c.g, c.b));
+          float sat = mx > 1e-3 ? (mx - mn) / mx : 0.0;
+          if (sat > 0.02) c = max(vec3(0.0), vec3(mx) + (c - vec3(mx)) * (max(sat, 0.62) / sat));
+          return c * (max(mx, 0.86) / max(mx, 1e-3));
+        }
         void main() {
           vec4 t = texture2D(map, vUv);
           float w = t.a;
           float inside = smoothstep(T - 0.02, T + 0.015, w);
           if (inside <= 0.0) discard;
-          vec3 col = t.rgb / max(w, 1e-3);
+          vec3 col = vivid(t.rgb / max(w, 1e-3));
           // The slope of the summed field stands in for a surface normal.
           float l = texture2D(map, vUv - vec2(texel.x, 0.0)).a;
           float r = texture2D(map, vUv + vec2(texel.x, 0.0)).a;
@@ -215,7 +225,7 @@ export class Liquid {
             col = mix(col, col * 0.6, bevel * 0.35);
             col = mix(col, vec3(1.0), rim * (0.5 + 0.5 * facingUp)) + shine * 0.7;
           } else if (look > 0.5) {
-            vec3 tint = look > 1.5 ? mix(vec3(0.86, 0.94, 1.0), t.rgb / max(w, 1e-3), 0.45) : vec3(0.84, 0.93, 1.0);
+            vec3 tint = look > 1.5 ? mix(vec3(0.86, 0.94, 1.0), vivid(t.rgb / max(w, 1e-3)), 0.45) : vec3(0.84, 0.93, 1.0);
             col = mix(tint, tint * 0.35, bevel * 0.6);
             // The rim is brightest along the top: the line of the surface.
             col = mix(col, vec3(1.0), rim * (0.55 + 0.45 * facingUp)) + shine * 0.9;
