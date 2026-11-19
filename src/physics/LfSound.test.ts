@@ -4,12 +4,14 @@
 // rest is silent, a tilted pool sloshes, an open drain runs.
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { WaterEar } from "../audio/water";
-import { LfSim } from "./LfSim";
+import { LF_PARTICLE_AREA, LfSim } from "./LfSim";
 import { STEP } from "./Sim";
 import { FLUID_INFO, FLUID_STRIDE, F_COUNT, F_DRAINING, F_SLOSH, F_SPLASH } from "./Fluid";
 import { DEFAULT_GRAVITY, FULL_MASS, MAX_CANS, MAX_PARTICLES, STRIDE } from "./protocol";
 
 const WIDTH = 1800;
+/** Rest spacing of the engine's particles, px. */
+const GAP = Math.sqrt(LF_PARTICLE_AREA);
 const FLOOR = 1100;
 
 function make() {
@@ -52,7 +54,7 @@ function make() {
   };
   const block = (x: number, y: number, cols: number, rows: number) => {
     const data: number[] = [];
-    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) data.push(x + c * 6, y + r * 6, 0, 0, 0);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) data.push(x + c * GAP, y + r * GAP, 0, 0, 0);
     sim.handle({ type: "drops", data: new Float32Array(data) });
   };
   const stream = (perStep: number) => {
@@ -88,7 +90,7 @@ describe("the sound of the liquid", () => {
 
   it("splashes when liquid or a full can drops into a pool, bigger for more", () => {
     const { sim, run, block } = make();
-    block(600, 900, 100, 30);
+    block(600, 900, 50, 15);
     run(5);
     expect(run(2).splashes).toEqual([]);
     block(880, 300, 6, 6);
@@ -102,7 +104,7 @@ describe("the sound of the liquid", () => {
 
   it("sloshes while a tilted pool runs across, and not once it has settled", () => {
     const { sim, run, block } = make();
-    block(600, 900, 100, 30);
+    block(600, 900, 50, 15);
     run(5);
     expect(run(2).peak.slosh).toBe(0);
     sim.handle({ type: "gravity", x: DEFAULT_GRAVITY * 0.3, y: DEFAULT_GRAVITY * 0.95 });
@@ -117,10 +119,11 @@ describe("the sound of the liquid", () => {
 
   it("reports how fast the liquid is going down an open drain", () => {
     const { sim, run, block } = make();
-    block(600, 900, 100, 30);
+    block(600, 900, 50, 15);
     run(5);
     expect(run(1).draining).toBe(0);
     sim.handle({ type: "plug", open: true, x: 900 });
-    expect(run(2).draining).toBeGreaterThan(300);
+    // Particles a second: fewer since they were made four times larger.
+    expect(run(2).draining).toBeGreaterThan(150);
   });
 });
