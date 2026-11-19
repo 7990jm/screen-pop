@@ -113,6 +113,10 @@ async function boot() {
   // or as deep as the engine can manage (tray menu, or SCREENPOP_FILL=1).
   const fill = () => void invoke("diag", { msg: `filled to ${world.fill(layout.floor / 2).toFixed(0)} px of ${(layout.floor / 2).toFixed(0)} asked` });
   void listen("fill", fill);
+  // How still the liquid is (SCREENPOP_FILL runs only), for tuning it.
+  void invoke<boolean>("start_filled").then((yes) => {
+    if (yes) setInterval(() => { const m = world.motion(); void invoke("diag", { msg: `stillness: ${world.liquid.particles - m.still} live + ${m.still} frozen dots, depth ${m.depth.toFixed(0)} px, live mean ${(m.mean * world.liquid.particles / Math.max(1, world.liquid.particles - m.still)).toFixed(1)} px/s, fastest ${m.liquid.toFixed(0)} px/s, load ${world.liquid.load.toFixed(2)}` }); }, 5000);
+  });
   void invoke<boolean>("start_filled").then((yes) => { if (yes) setTimeout(fill, 1500); });
   startHud(hud, () => world.invalidate());
 
@@ -241,6 +245,8 @@ async function boot() {
     stopper.style.top = `${bottom - stopper.offsetHeight}px`;
     world.invalidate();
   };
+  /** Particles a second down the drain at which it is at its loudest. (Measured: about 700 from a deep pool, 60 at the last.) */
+  const DRAIN_FULL = 500;
   const setPlug = (open: boolean) => {
     if (open === unplugged) return;
     unplugged = open;
@@ -253,8 +259,14 @@ async function boot() {
     let flowing = false;
     const follow = () => {
       if (world.wet && !flowing) drainSound.start();
-      if (!world.wet && flowing) drainSound.stop();
+      if (!world.wet && flowing) {
+        drainSound.stop();
+        sfx.gurgle();
+      }
       flowing = world.wet;
+      // Louder the more is going down. (Not every engine counts it.)
+      const rate = world.liquid.draining;
+      if (flowing && rate >= 0) drainSound.level(rate / DRAIN_FULL);
     };
     follow();
     gurgling = setInterval(follow, 200);

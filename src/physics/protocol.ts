@@ -30,7 +30,7 @@ export const DEFAULT_GRAVITY = 5200;
 export const MAX_CANS = 512;
 /** Most liquid particles that are ever simulated at once; beyond this the
  *  liquid turns into a rising level (see Fluid). */
-export const MAX_PARTICLES = 12_000;
+export const MAX_PARTICLES = 48_000;
 /** Mass (kg) of the liquid a whole can pushes aside. A little more than a
  *  full can weighs, so full cans float low and empty ones ride high. */
 export const FLOAT_MASS = 0.42;

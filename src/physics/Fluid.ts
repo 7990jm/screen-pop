@@ -132,7 +132,21 @@ export const F_LOAD = 5;
 /** Screen y of the liquid surface over an open drain, or -1 when the drain
  *  is plugged or dry. */
 export const F_FUNNEL = 6;
-export const FLUID_INFO = 7;
+/** What the liquid is doing, for the sound of it (see `listen` in LfSim).
+ *  Splash: speed lost this instant by liquid that was moving fast, summed
+ *  over the particles, in thousands of px/s; it jumps when liquid lands and
+ *  dies away over about a tenth of a second. */
+export const F_SPLASH = 7;
+/** Slosh: how much liquid is on the move, as the particles' speeds summed
+ *  (each counted up to `SLOSH_CAP`), in thousands of px/s. */
+export const F_SLOSH = 8;
+/** Particles going down the drain, per second. */
+export const F_DRAINING = 9;
+export const FLUID_INFO = 10;
+/** Speed (px/s) above which a particle that slows is heard to have landed,
+ *  and the most one particle's speed counts toward the slosh. */
+export const SPLASH_FROM = 400;
+export const SLOSH_CAP = 600;
 /** Per particle in the shared buffer: x, y, vx, vy, then colour r, g, b. */
 export const FLUID_STRIDE = 7;
 
@@ -150,6 +164,16 @@ export class Fluid {
    *  it is what `surface` reports instead of this solver's own liquid, and
    *  `cans` (by can id) is what `sampleAround` reports. */
   external: { depths: Float32Array; column: number; cans?: Map<number, Sample> } | null = null;
+  /** For the sound of the liquid: each particle's speed a step ago, how
+   *  many there were, whether any has been dropped since, and the measures
+   *  published. */
+  private readonly lastSpeed: Float32Array;
+  private lastCount = 0;
+  private shuffled = false;
+  private splash = 0;
+  private slosh = 0;
+  private draining = 0;
+  private taken = 0;
   /** Where along the floor the drain hole is, or null while it is plugged. */
   drain: number | null = null;
   boxes: Box[] = [];
@@ -197,6 +221,7 @@ export class Fluid {
   ) {
     const f = () => new Float32Array(max);
     [this.x, this.y, this.vx, this.vy, this.px, this.py, this.lambda, this.dx, this.dy] = [f(), f(), f(), f(), f(), f(), f(), f(), f()];
+    this.lastSpeed = f();
     this.rgb = new Float32Array(max * 3);
     this.rgbNext = new Float32Array(max * 3);
     this.near = new Int32Array(max * MAX_NEIGHBOURS);
@@ -259,6 +284,7 @@ export class Fluid {
   }
 
   private drop(i: number) {
+    this.shuffled = true;
     const last = --this.count;
     this.x[i] = this.x[last];
     this.y[i] = this.y[last];
@@ -554,6 +580,38 @@ export class Fluid {
 
   /** Advance by `dt` seconds under gravity (gx, gy) in px/s². */
   step(dt: number, gx: number, gy: number) {
+    this.advance(dt, gx, gy);
+    this.hear(dt);
+  }
+
+  /** Measure what the liquid did this step that can be heard (see F_SPLASH,
+   *  F_SLOSH and F_DRAINING). */
+  private hear(dt: number) {
+    const { vx, vy, lastSpeed, count } = this;
+    let lost = 0;
+    let moving = 0;
+    if (!this.asleep) {
+      // Dropping a particle moves another into its place, so after that the
+      // speeds of a step ago belong to other particles: skip the comparison
+      // for one step. (New particles go on the end.)
+      const comparable = this.shuffled ? 0 : Math.min(count, this.lastCount);
+      for (let i = 0; i < count; i++) {
+        const speed = Math.hypot(vx[i], vy[i]);
+        if (i < comparable && lastSpeed[i] > SPLASH_FROM && speed < lastSpeed[i]) lost += lastSpeed[i] - speed;
+        moving += Math.min(speed, SLOSH_CAP);
+        lastSpeed[i] = speed;
+      }
+    }
+    this.shuffled = false;
+    this.lastCount = count;
+    // Held at its peak and let fall away over about a tenth of a second.
+    this.splash = Math.max(lost / 1000, this.splash * 0.85 ** (dt * 60));
+    this.slosh += (moving / 1000 - this.slosh) * Math.min(1, dt * 15);
+    this.draining += (this.taken / dt - this.draining) * Math.min(1, dt * 12);
+    this.taken = 0;
+  }
+
+  private advance(dt: number, gx: number, gy: number) {
     if (this.asleep || this.count === 0) return;
     this.lidded = gy / (Math.hypot(gx, gy) || 1) < LID_FROM;
     const upright = gy / (Math.hypot(gx, gy) || 1) > 0.95;
@@ -673,6 +731,7 @@ export class Fluid {
       const off = Math.abs(dx);
       const height = bed - this.y[i];
       if (off < DRAIN_MOUTH && height < DRAIN_MOUTH) {
+        this.taken++;
         this.drop(i);
         continue;
       }
@@ -766,5 +825,8 @@ export class Fluid {
       for (let off = -360; off <= 360; off += COLUMN) over = Math.min(over, this.surface(hole + off));
     info[F_FUNNEL] = over < this.bed - 1 ? over : -1;
     info[F_COUNT] = count;
+    info[F_SPLASH] = this.splash;
+    info[F_SLOSH] = this.slosh;
+    info[F_DRAINING] = this.draining;
   }
 }

@@ -11,11 +11,12 @@
 // messages Sim does, so everything outside the worker is unchanged.
 import Box2DFactory from "box2d-wasm/dist/es/Box2D.simd.js";
 import wasmUrl from "box2d-wasm/dist/es/Box2D.simd.wasm?url";
-import { FLUID_STRIDE, F_BASE, F_COUNT, F_FUNNEL, F_LOAD, F_RGB } from "./Fluid";
+import { FLUID_STRIDE, F_BASE, F_COUNT, F_DRAINING, F_FUNNEL, F_LOAD, F_RGB, F_SLOSH, F_SPLASH, SLOSH_CAP, SPLASH_FROM } from "./Fluid";
 import {
   CAN_H, CAN_W, CRUSHED_HEIGHT, MAX_CANS, M_COUNT, M_FRAME, STRIDE, SWOLLEN_WIDTH, S_ANGLE, S_ID, S_VX, S_VY, S_X, S_Y, UNIT,
   type Bounds, type FromSim, type ToSim,
 } from "./protocol";
+import { DEPTH_CELL, Depths } from "./Depths";
 import { STEP, tuning } from "./Sim";
 
 /** Radius of a liquid particle, px. Smaller looks finer and costs more:
@@ -30,7 +31,27 @@ const LIQUID_STEP = 2 * STEP;
 const VELOCITY_PASSES = 8;
 const POSITION_PASSES = 3;
 const PARTICLE_PASSES = 4;
+const LF_PRESSURE = 0.25;
 const ESCAPE_MARGIN = 400;
+/** Most particles simulated at once. The deep part of a pool is not
+ *  simulated (see Depths), so this bounds the liquid near surfaces and in
+ *  the air, not how much liquid there can be. */
+const LF_LIVE_CAP = 12_000;
+/** The deep part of the pool is looked over once in this many steps. */
+const DEPTHS_EVERY = 6;
+/** Whether the deep part of the pool is put away at all. Off: tried on
+ *  2026-11-18 and turned down, because the middle of the pool then stood
+ *  still like a block while the surface moved (see devlog 17). */
+const FREEZE_DEPTHS = false;
+/** Collision category of frozen cells: particles rest on them, cans pass
+ *  through (and are floated by hand, as the liquid there would). */
+const ICE_BIT = 4;
+/** Turn of gravity (radians) that puts the whole pool back into play, and
+ *  how long (s) gravity must then hold before any of it is put away again. */
+const TIP_MELT = 0.2;
+const STEADY_BEFORE_FREEZE = 1.5;
+/** Dots drawn across a frozen cell, each way. */
+const ICE_DOTS = Math.round(DEPTH_CELL / Math.sqrt(LF_PARTICLE_AREA));
 /** How hard the hand pulls a held can toward the cursor: the frequency (Hz)
  *  and damping ratio of the spring between them. */
 const HAND_HZ = 9;
@@ -59,9 +80,16 @@ const CAN_DENSITY = 1.3;
 /** Drag (per second) on a can fully in the liquid, the number of particles
  *  touching it that counts as fully in, and the size of one of the engine's
  *  particle-body contact records in 4-byte words. */
+/** What a can plunging into the liquid adds to the splash measure, per px/s
+ *  of its speed, for going from dry to fully in. */
+const PLUNGE = 0.05;
 const LIQUID_DRAG = 7;
 const WET_AT = 14;
 const CONTACT_WORDS = 7;
+/** Where a can is sampled to see how much of it is in the frozen part of
+ *  the pool: its centre and four points toward its corners, as shares of
+ *  its half-width and half-height. */
+const ICE_SAMPLES = [[0, 0], [-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]];
 const REST_SPEED = 6;
 const REST_FOR = 1;
 
@@ -88,6 +116,17 @@ export class LfSim {
   private readonly info: Float32Array;
   private readonly palette: number[];
   private readonly cans = new Map<number, CanBody>();
+  /** The deep, unsimulated part of the pool, and the body and boxes that
+   *  make it solid to the particles above it. */
+  private readonly depths: Depths;
+  private readonly ice: B2;
+  private iceBoxes: B2[] = [];
+  private ticks = 0;
+  /** Seconds since gravity last turned by much. */
+  private steady = 0;
+  private steadyDir = Math.PI / 2;
+  /** A point to hand to the engine, reused. */
+  private spot: B2 = null;
   /** By the engine's own address for a body, to find a can from a contact. */
   private readonly byBody = new Map<number, CanBody>();
   private bounds: Bounds;
@@ -104,6 +143,16 @@ export class LfSim {
   private odd = false;
   private still = 0;
   load = 0;
+  /** For the sound of the liquid: each particle's speed a step ago, how
+   *  many there were, and the three measures published (see Fluid). */
+  private readonly lastSpeed: Float32Array;
+  private lastCount = 0;
+  private splash = 0;
+  private slosh = 0;
+  private draining = 0;
+  private taken = 0;
+  /** How wet each can was a step ago, to hear it go into the liquid. */
+  private readonly wetness = new WeakMap<CanBody, number>();
 
   /** Call only after `LfSim.ready()` has resolved. */
   constructor(init: Init) {
@@ -111,6 +160,7 @@ export class LfSim {
     this.state = new Float32Array(init.state);
     this.fluid = new Float32Array(init.fluid);
     this.info = new Float32Array(init.fluidInfo);
+    this.lastSpeed = new Float32Array(Math.floor(this.fluid.length / FLUID_STRIDE));
     this.palette = init.palette;
     this.bounds = init.bounds;
     this.gravity = { x: 0, y: init.gravity };
@@ -122,12 +172,20 @@ export class LfSim {
     def.density = 1;
     // Half the engine's usual surface tension: at full strength the liquid
     // held together in lumps, like jelly, where a can pushed through it.
+    // How hard squeezed particles push back. At the engine's usual 0.05
+    // the liquid gave like a sponge under this game's strong gravity:
+    // poured to 566 px deep it stood 249 px, packed three times over at the
+    // bottom, heaving, and soft to push a can through.
+    def.pressureStrength = LF_PRESSURE;
     def.surfaceTensionPressureStrength = 0.1;
     def.surfaceTensionNormalStrength = 0.1;
-    def.maxCount = Math.floor(this.fluid.length / FLUID_STRIDE);
+    def.maxCount = LF_LIVE_CAP;
     this.liquid = this.world.CreateParticleSystem(def);
     // At the limit the oldest liquid makes way for new.
     this.liquid.SetDestructionByAge(true);
+    this.depths = new Depths(this.bounds.width, this.bounds.floor, DEPTH_CELL ** 2 / LF_PARTICLE_AREA);
+    this.ice = this.world.CreateBody(new b.b2BodyDef());
+    this.spot = new b.b2Vec2(0, 0);
     this.buildWalls();
     this.listen();
   }
@@ -218,6 +276,9 @@ export class LfSim {
     def.friction = 0.55;
     def.restitution = 0.18;
     def.density = this.density(can);
+    const filter = new b.b2Filter();
+    filter.maskBits = 0xffff & ~ICE_BIT;
+    def.filter = filter;
     can.fixture = can.body.CreateFixture(def);
   }
 
@@ -227,6 +288,8 @@ export class LfSim {
     switch (m.type) {
       case "bounds":
         this.bounds = m.bounds;
+        this.depths.resize(m.bounds.width, m.bounds.floor);
+        this.buildIce();
         this.buildWalls();
         for (const can of this.cans.values()) can.body.SetAwake(true);
         break;
@@ -342,6 +405,16 @@ export class LfSim {
       }
       case "dry": {
         for (let i = this.liquid.GetParticleCount() - 1; i >= 0; i--) if (Math.random() < m.share) this.liquid.DestroyParticle(i);
+        if (this.depths.frozen > 0) {
+          const d = this.depths;
+          for (let c = 0; c < d.solid.length; c++) {
+            if (!d.solid[c] || Math.random() >= m.share) continue;
+            d.solid[c] = 0;
+            d.held[c] = 0;
+            d.frozen--;
+          }
+          this.buildIce();
+        }
         break;
       }
       case "plug":
@@ -359,6 +432,8 @@ export class LfSim {
       case "clear":
         for (const id of [...this.cans.keys()]) this.remove(id);
         for (let i = this.liquid.GetParticleCount() - 1; i >= 0; i--) this.liquid.DestroyParticle(i);
+        this.depths.clear();
+        this.buildIce();
         break;
     }
   }
@@ -458,7 +533,210 @@ export class LfSim {
     }
     if (this.drain !== null) this.runDrain(this.drain);
     this.world.Step(LIQUID_STEP, VELOCITY_PASSES, POSITION_PASSES, PARTICLE_PASSES);
-    this.drag();
+    this.hear(this.drag());
+    if (FREEZE_DEPTHS && ++this.ticks % DEPTHS_EVERY === 0) this.settleDepths();
+    this.steady += LIQUID_STEP;
+  }
+
+  /** Freeze the cells of the pool that have become deep, and melt the
+   *  frozen ones that have been uncovered (see Depths). */
+  private settleDepths() {
+    const n = this.liquid.GetParticleCount();
+    if (n === 0 && this.depths.frozen === 0) return;
+    const xy = new Float32Array(b.HEAPF32.buffer, b.getPointer(this.liquid.GetPositionBuffer()), n * 2);
+    const rgba = new Uint8Array(b.HEAPU8.buffer, b.getPointer(this.liquid.GetColorBuffer()), n * 4);
+    const d = this.depths;
+    const floor = this.bounds.floor;
+    // Once the screen is tipped, all of the pool has to move: it is all put
+    // back, and none of it is put away again until gravity has held still.
+    const dir = Math.atan2(this.gravity.y, this.gravity.x);
+    const turned = Math.abs(Math.atan2(Math.sin(dir - this.steadyDir), Math.cos(dir - this.steadyDir)));
+    if (turned > TIP_MELT) {
+      this.steadyDir = dir;
+      this.steady = 0;
+    }
+    // With the drain open, the whole pool is on its way out.
+    const melting = this.steady < STEADY_BEFORE_FREEZE || this.drain !== null;
+    if (melting && d.frozen === 0) return;
+    d.count(n, xy, UNIT, rgba, floor);
+    // Nothing stays frozen over the open drain, so the pool can run out.
+    const drain = this.drain === null ? null : {
+      from: Math.floor((this.drain - DRAIN_REACH * 1.5) / DEPTH_CELL), to: Math.floor((this.drain + DRAIN_REACH * 1.5) / DEPTH_CELL),
+    };
+    const { freeze, melt } = melting ? d.thawAll(LF_LIVE_CAP - 800 - n) : d.settle(this.gravity.x, this.gravity.y, drain, LF_LIVE_CAP - 800 - n);
+    if (freeze.length === 0 && melt.length === 0) return;
+    const half = DEPTH_CELL / 2;
+    const centre = (c: number) => ({ x: ((c % d.cols) + 0.5) * DEPTH_CELL, y: floor - (Math.floor(c / d.cols) + 0.5) * DEPTH_CELL });
+    if (freeze.length > 0) {
+      const box = new b.b2PolygonShape();
+      box.SetAsBox(half / UNIT, half / UNIT);
+      const at = new b.b2Transform();
+      for (const c of freeze) {
+        const p = centre(c);
+        this.spot.Set(p.x / UNIT, p.y / UNIT);
+        at.Set(this.spot, 0);
+        d.held[c] = this.liquid.DestroyParticlesInShape(box, at);
+      }
+      b.destroy(box);
+      b.destroy(at);
+    }
+    if (melt.length > 0) {
+      const def = new b.b2ParticleDef();
+      def.flags = b.b2_waterParticle | b.b2_tensileParticle;
+      for (const c of melt) {
+        const p = centre(c);
+        const count = d.held[c];
+        d.held[c] = 0;
+        const side = Math.max(1, Math.ceil(Math.sqrt(count)));
+        def.color = new b.b2ParticleColor(d.rgb[c * 3] * 255, d.rgb[c * 3 + 1] * 255, d.rgb[c * 3 + 2] * 255, 255);
+        for (let k = 0; k < count; k++) {
+          const x = p.x - half + ((k % side) + 0.5) * (DEPTH_CELL / side);
+          const y = p.y - half + (Math.floor(k / side) + 0.5) * (DEPTH_CELL / side);
+          // Not inside a can: the engine would fling it out of the way.
+          if (this.insideCan(x, y)) continue;
+          this.spot.Set(x / UNIT, y / UNIT);
+          def.position = this.spot;
+          this.liquid.CreateParticle(def);
+        }
+      }
+      b.destroy(def);
+    }
+    this.buildIce();
+  }
+
+  private insideCan(x: number, y: number) {
+    for (const can of this.cans.values()) {
+      const p = can.body.GetPosition();
+      const dx = x - p.x * UNIT;
+      const dy = y - p.y * UNIT;
+      const a = can.body.GetAngle();
+      const u = dx * Math.cos(a) + dy * Math.sin(a);
+      const v = -dx * Math.sin(a) + dy * Math.cos(a);
+      if (Math.abs(u) < can.hw + LF_PARTICLE_RADIUS && Math.abs(v) < can.hh + LF_PARTICLE_RADIUS) return true;
+    }
+    return false;
+  }
+
+  /** Make the frozen cells solid to particles: one box for each unbroken
+   *  run of them along a row. */
+  private buildIce() {
+    for (const box of this.iceBoxes) this.ice.DestroyFixture(box);
+    this.iceBoxes = [];
+    const d = this.depths;
+    if (d.frozen === 0) return;
+    const filter = new b.b2Filter();
+    filter.categoryBits = ICE_BIT;
+    for (let cy = 0; cy < d.rows; cy++) {
+      for (let cx = 0; cx < d.cols; cx++) {
+        if (!d.solid[cy * d.cols + cx]) continue;
+        const from = cx;
+        while (cx + 1 < d.cols && d.solid[cy * d.cols + cx + 1]) cx++;
+        const wide = (cx - from + 1) * DEPTH_CELL;
+        const shape = new b.b2PolygonShape();
+        this.spot.Set((from * DEPTH_CELL + wide / 2) / UNIT, (this.bounds.floor - (cy + 0.5) * DEPTH_CELL) / UNIT);
+        shape.SetAsBox(wide / 2 / UNIT, DEPTH_CELL / 2 / UNIT, this.spot, 0);
+        const def = new b.b2FixtureDef();
+        def.shape = shape;
+        def.friction = 0;
+        def.filter = filter;
+        this.iceBoxes.push(this.ice.CreateFixture(def));
+        b.destroy(shape);
+        b.destroy(def);
+      }
+    }
+    b.destroy(filter);
+  }
+
+  /** How much of a can lies in the frozen part of the pool, 0 to 1. */
+  private iced(can: CanBody) {
+    const d = this.depths;
+    if (d.frozen === 0) return 0;
+    const p = can.body.GetPosition();
+    const a = can.body.GetAngle();
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    let inside = 0;
+    for (const [u, v] of ICE_SAMPLES) {
+      const lx = u * can.hw;
+      const ly = v * can.hh;
+      const c = d.cellAt(p.x * UNIT + lx * cos - ly * sin, p.y * UNIT + lx * sin + ly * cos, this.bounds.floor);
+      if (c >= 0 && d.solid[c]) inside++;
+    }
+    return inside / ICE_SAMPLES.length;
+  }
+
+  /** Write the frozen cells out as still particles after the `count` live
+   *  ones, so they are drawn as the same liquid. Returns the new count. */
+  private drawDepths(count: number) {
+    const d = this.depths;
+    const out = this.fluid;
+    const most = Math.floor(out.length / FLUID_STRIDE);
+    for (let c = 0; c < d.solid.length; c++) {
+      if (!d.solid[c]) continue;
+      // As many dots as the particles the cell took in, so it is drawn as
+      // densely as the live liquid around it (which is packed tighter than
+      // its rest spacing at depth) and no edge shows between them.
+      const side = Math.max(1, Math.round(Math.sqrt(d.held[c] || ICE_DOTS * ICE_DOTS)));
+      if (count + side * side > most) break;
+      const gap = DEPTH_CELL / side;
+      const left = (c % d.cols) * DEPTH_CELL;
+      const top = this.bounds.floor - (Math.floor(c / d.cols) + 1) * DEPTH_CELL;
+      for (let k = 0; k < side * side; k++) {
+        const o = count++ * FLUID_STRIDE;
+        out[o] = left + ((k % side) + 0.5) * gap;
+        out[o + 1] = top + (Math.floor(k / side) + 0.5) * gap;
+        out[o + 2] = 0;
+        out[o + 3] = 0;
+        // Colour blended from the nearest cells' colours, so the cells do
+        // not show as a patchwork of squares.
+        const fx = ((k % side) + 0.5) / side - 0.5;
+        const fy = 0.5 - (Math.floor(k / side) + 0.5) / side;
+        const cx = c % d.cols;
+        const cy = Math.floor(c / d.cols);
+        const nx = fx >= 0 ? 1 : -1;
+        const ny = fy >= 0 ? 1 : -1;
+        const pick = (x: number, y: number) =>
+          x >= 0 && y >= 0 && x < d.cols && y < d.rows && d.solid[y * d.cols + x] ? y * d.cols + x : c;
+        const corners = [c, pick(cx + nx, cy), pick(cx, cy + ny), pick(cx + nx, cy + ny)];
+        const ax = Math.abs(fx);
+        const ay = Math.abs(fy);
+        const w = [(1 - ax) * (1 - ay), ax * (1 - ay), (1 - ax) * ay, ax * ay];
+        for (let ch = 0; ch < 3; ch++)
+          out[o + 4 + ch] = w[0] * d.rgb[corners[0] * 3 + ch] + w[1] * d.rgb[corners[1] * 3 + ch] + w[2] * d.rgb[corners[2] * 3 + ch] + w[3] * d.rgb[corners[3] * 3 + ch];
+      }
+    }
+    return count;
+  }
+
+  /** Measure what the liquid did this step that can be heard: how hard it
+   *  landed, how much of it is moving, how much went down the drain.
+   *  `plunge` is what cans entering the liquid add to the first. */
+  private hear(plunge: number) {
+    const count = Math.min(this.liquid.GetParticleCount(), this.lastSpeed.length);
+    let lost = 0;
+    let moving = 0;
+    if (count > 0) {
+      const vel = new Float32Array(b.HEAPF32.buffer, b.getPointer(this.liquid.GetVelocityBuffer()), count * 2);
+      // The engine closes the gaps when particles are destroyed, so after
+      // that the speeds of a step ago belong to other particles: skip the
+      // comparison for one step. (New particles go on the end.)
+      const comparable = count >= this.lastCount ? this.lastCount : 0;
+      const last = this.lastSpeed;
+      for (let k = 0; k < count; k++) {
+        const speed = Math.hypot(vel[k * 2], vel[k * 2 + 1]) * UNIT;
+        if (k < comparable && last[k] > SPLASH_FROM && speed < last[k]) lost += last[k] - speed;
+        moving += Math.min(speed, SLOSH_CAP);
+        last[k] = speed;
+      }
+    }
+    this.lastCount = count;
+    const hit = lost / 1000 + plunge;
+    // Held at its peak and let fall away, so that a landing between two
+    // looks by the app is not missed.
+    this.splash = Math.max(hit, this.splash * 0.85);
+    this.slosh += (moving / 1000 - this.slosh) * 0.25;
+    this.draining += (this.taken / LIQUID_STEP - this.draining) * 0.2;
+    this.taken = 0;
   }
 
   /** Liquid drags on a can moving through it. The engine pushes cans and
@@ -466,6 +744,7 @@ export class LfSim {
    *  dropped on the surface bounced on it like a ball. How much of a can is
    *  in the liquid is read off the engine's list of particles touching it. */
   private drag() {
+    let plunge = 0;
     const touching = new Map<number, number>();
     const count = this.liquid.GetBodyContactCount();
     if (count > 0) {
@@ -478,10 +757,29 @@ export class LfSim {
       }
     }
     for (const can of this.cans.values()) {
-      const wet = Math.min(1, (touching.get(b.getPointer(can.body)) ?? 0) / WET_AT);
+      // In the frozen part of the pool there are no particles to float a
+      // can or to slow it, so it is given the lift of the liquid it would
+      // be displacing there, and counts as that much in the liquid.
+      const iced = this.iced(can);
+      if (iced > 0) {
+        const lift = (iced * 4 * can.hw * can.hh) / (UNIT * UNIT);
+        this.spot.Set((-this.gravity.x / UNIT) * lift, (-this.gravity.y / UNIT) * lift);
+        can.body.ApplyForceToCenter(this.spot, true);
+      }
+      const wet = Math.max(iced, Math.min(1, (touching.get(b.getPointer(can.body)) ?? 0) / WET_AT));
+      // A can going into the liquid at speed splashes, by how much more of
+      // it went under this step and how fast it was going.
+      const was = this.wetness.get(can) ?? 0;
+      this.wetness.set(can, wet);
+      if (wet > was) {
+        const v = can.body.GetLinearVelocity();
+        const speed = Math.hypot(v.x, v.y) * UNIT;
+        if (speed > SPLASH_FROM) plunge += (wet - was) * speed * PLUNGE;
+      }
       can.body.SetLinearDamping(LIQUID_DRAG * wet);
       if (this.hand?.can !== can) can.body.SetAngularDamping(tuning.freeAngularDamping + LIQUID_DRAG * 0.6 * wet);
     }
+    return plunge;
   }
 
   /** Liquid that reaches the hole is gone, and so is a can the liquid has
@@ -493,6 +791,7 @@ export class LfSim {
     const at = new b.b2Transform();
     at.Set(new b.b2Vec2(x / UNIT, this.bounds.floor / UNIT), 0);
     const taken = this.liquid.DestroyParticlesInShape(hole, at);
+    this.taken += taken;
     if (taken === 0) return;
     for (const [id, can] of this.cans) {
       if (this.reported.has(id)) continue;
@@ -578,11 +877,14 @@ export class LfSim {
         if (this.drain !== null && Math.abs(x - this.drain) < 60 && y < surface) surface = y;
       }
     }
-    this.info[F_COUNT] = count;
+    this.info[F_COUNT] = this.depths.frozen > 0 ? this.drawDepths(count) : count;
     this.info[F_BASE] = 0;
     this.info[F_RGB] = this.info[F_RGB + 1] = this.info[F_RGB + 2] = 1;
     this.info[F_LOAD] = this.load;
     this.info[F_FUNNEL] = surface < this.bounds.floor - 1 ? surface : -1;
+    this.info[F_SPLASH] = this.splash;
+    this.info[F_SLOSH] = this.slosh;
+    this.info[F_DRAINING] = this.draining;
     this.still = count === 0 || fastest < REST_SPEED ? this.still + LIQUID_STEP : 0;
     this.meta[M_COUNT] = i;
     this.meta[M_FRAME]++;

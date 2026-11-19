@@ -63,6 +63,10 @@ export class Liquid {
   private fizz = 0;
   private fizzAt = 0;
   private fizzCount = 0;
+  /** How fizzy the liquid is, 0 (flat) to 1 (just poured). */
+  get fizzLevel() {
+    return this.fizz;
+  }
   /** Whether bubbles are still rising, so frames must keep coming. */
   get fizzing() {
     return this.fizz > 0.02;

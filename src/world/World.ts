@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { sfx } from "../audio/AudioBus";
+import { sfx, waterSound } from "../audio/AudioBus";
+import { WaterEar } from "../audio/water";
 import {
   CAN_H, CAN_W, CRUSHED_HEIGHT, DEFAULT_GRAVITY, EMPTY_MASS, FULL_MASS, MAX_CANS, MAX_PARTICLES, M_COUNT, M_FRAME, STRIDE, S_ANGLE,
   S_ID, S_VX, S_VY, S_X, S_Y, type Bounds, type FromSim, type ToSim,
 } from "../physics/protocol";
-import { FLUID_INFO, FLUID_STRIDE, PARTICLE_AREA } from "../physics/Fluid";
+import { FLUID_INFO, FLUID_STRIDE, F_COUNT, F_DRAINING, F_SLOSH, F_SPLASH, PARTICLE_AREA } from "../physics/Fluid";
 import { BRANDS, CRUSH_STYLES, crushShare } from "../render/CanMesh";
 import { Renderer } from "../render/Renderer";
 import { buzz, HAPTIC_ALIGNMENT, HAPTIC_GENERIC, HAPTIC_LEVEL_CHANGE } from "../input/haptics";
@@ -56,8 +57,19 @@ const SPRAY_LEAD = 0.07;
 /** Width (px) of the opening in a can's lid, the lean past which pouring
  *  glugs, and how many glugs a second. */
 const CAN_MOUTH = 12;
+/** Lean (sine of the angle) past which the pouring side may change. */
+const POUR_SIDE_SWITCH = 0.35;
 const GLUG_FROM = 0.6;
 const GLUG_HZ = 5;
+/** Change of velocity (px/s) within one frame from which a can is heard to
+ *  hit something, and the further change over which the blow grows to its
+ *  loudest. A can settling or bobbing in liquid stays below it. */
+const KNOCK_FROM = 260;
+const KNOCK_SPAN = 1800;
+/** Least time (ms) between two slops of the drink in a shaken can, and
+ *  the least drink a can must hold to make one. */
+const SHAKE_SOUND_GAP = 110;
+const SHAKE_SOUND_FILL = 0.04;
 /** Pressure from which a can counts as fully swollen. */
 const FULL_SWELL = 0.95;
 /** Half the gap (px) between the two lanes of a poured stream. */
@@ -76,9 +88,27 @@ const SHARED = typeof SharedArrayBuffer === "function";
 const alloc = (bytes: number): ArrayBufferLike => (SHARED ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes));
 
 type Jet = { t: number; seconds: number; power: number; curl: number; held: number };
+/** Gap (px) between two can-sized boxes whose centres are (dx, dy) apart
+ *  and which are turned to angles `a` and `b`; negative when they overlap.
+ *  Separating-axis test over the four directions the two boxes face. */
+function boxGap(dx: number, dy: number, a: number, b: number) {
+  const hw = CAN_W / 2;
+  const hh = CAN_H / 2;
+  let gap = -Infinity;
+  for (const t of [a, a + Math.PI / 2, b, b + Math.PI / 2]) {
+    const ax = Math.cos(t);
+    const ay = Math.sin(t);
+    const reach = (u: number) => hw * Math.abs(Math.cos(u - t)) + hh * Math.abs(Math.sin(u - t));
+    gap = Math.max(gap, Math.abs(dx * ax + dy * ay) - reach(a) - reach(b));
+  }
+  return gap;
+}
+
 /** `swell` is the pressure the can's physical body was last sized for. */
 type Entry = {
   can: Can; vx: number; vy: number; pourDebt: number; fade: number; fading: boolean; jet: Jet | null; swell: number;
+  /** Which side of the lid it pours from (1 or -1), once it has. */
+  pourSide?: number;
   /** Which of the crushed shapes this can will take. */
   style: number;
   /** Set once a crushed can has been flung upward to be thrown away: it
@@ -113,6 +143,15 @@ export class World {
   private lastDraw = performance.now();
   private regionsSent = 0;
   private lastBuzz = 0;
+  private lastShake = 0;
+  /** Drink poured out of cans' mouths this frame, in cans. */
+  private pouredNow = 0;
+  private readonly ear = new WaterEar();
+  /** For the GPU engines' sound: the pool depths last seen, how long ago
+   *  they changed, and how much pool is on the move (px² a second). */
+  private depthsBefore = new Float32Array(0);
+  private depthsAge = 0;
+  private gpuStir = 0;
   private dirty = true;
   /** While set, only forced ledge updates apply (the self-test builds its
    *  own scene and must not have real windows in it). */
@@ -133,7 +172,7 @@ export class World {
     }
     this.renderer = new Renderer(canvas, MAX_PARTICLES);
     // (Less again than the areas' ratio: this engine's liquid packs tighter under its own weight.)
-    if (simEngine === "lf") this.renderer.liquid.share = (LF_PARTICLE_AREA / PARTICLE_AREA) * 0.7;
+    if (simEngine === "lf") this.renderer.liquid.share = (LF_PARTICLE_AREA / PARTICLE_AREA) * 0.45;
     this.sim.onmessage = (e: MessageEvent<FromSim>) => {
       const m = e.data;
       if (m.type === "gone") this.cans.delete(m.id);
@@ -282,9 +321,10 @@ export class World {
       const mid = Math.floor(d.length / 2);
       let beside = 0;
       for (let c = Math.max(0, mid - 72); c <= Math.min(d.length - 1, mid + 72); c++) beside = Math.max(beside, d[c]);
-      return { particles: this.gpu.count, base: 0, load: this.fluidInfo[5], funnel: beside > 1 ? this.bounds.floor - beside : -1 };
+      return { particles: this.gpu.count, base: 0, load: this.fluidInfo[5], funnel: beside > 1 ? this.bounds.floor - beside : -1, draining: -1 };
     }
-    return { particles: this.fluidInfo[0], base: this.fluidInfo[1], load: this.fluidInfo[5], funnel: this.fluidInfo[6] };
+    // (`draining`: particles a second going down the drain, or -1 where the engine does not say.)
+    return { particles: this.fluidInfo[0], base: this.fluidInfo[1], load: this.fluidInfo[5], funnel: this.fluidInfo[6], draining: this.fluidInfo[F_DRAINING] };
   }
 
   /** Roughly how much liquid is pooled on the floor, in square pixels. */
@@ -369,11 +409,21 @@ export class World {
     }
     // Fastest liquid particle (px/s), where the worker runs the liquid.
     let liquid = 0;
+    let mean = 0;
+    let still = 0;
+    let top = Infinity;
     if (!this.gpu) {
       const n = this.fluidInfo[0];
-      for (let i = 0; i < n; i++) liquid = Math.max(liquid, Math.hypot(this.fluid[i * 7 + 2], this.fluid[i * 7 + 3]));
+      for (let i = 0; i < n; i++) {
+        const speed = Math.hypot(this.fluid[i * 7 + 2], this.fluid[i * 7 + 3]);
+        liquid = Math.max(liquid, speed);
+        mean += speed / n;
+        if (speed === 0) still++;
+        // (Ignoring spray: the highest liquid that is hardly moving.)
+        if (speed < 60) top = Math.min(top, this.fluid[i * 7 + 1]);
+      }
     }
-    return { fastest, which, liquid, airborne: (this.gpu as { airborne?: number } | null)?.airborne ?? 0 };
+    return { fastest, which, liquid, mean, still, depth: top === Infinity ? 0 : this.bounds.floor - top, airborne: (this.gpu as { airborne?: number } | null)?.airborne ?? 0 };
   }
 
   /** How the liquid is drawn (see Liquid.look). */
@@ -389,16 +439,25 @@ export class World {
   fill(depth: number) {
     const gap = Math.sqrt(this.particleArea);
     const budget = (this.simEngine === "lf" ? MAX_PARTICLES : this.particles) * 0.9 - this.liquid.particles;
+    const rows: number[][] = [];
     let made = 0;
     let reached = 0;
     for (let y = this.bounds.floor - gap / 2; y > this.bounds.floor - depth && made < budget; y -= gap) {
+      const row: number[] = [];
       for (let x = gap; x < this.bounds.width - gap && made < budget; x += gap) {
-        this.drops.push(x, y, 0, 0, Math.floor((x / this.bounds.width) * BRANDS.length) % BRANDS.length);
+        row.push(x, y, 0, 0, Math.floor((x / this.bounds.width) * BRANDS.length) % BRANDS.length);
         made++;
       }
+      rows.push(row);
       reached = this.bounds.floor - y;
     }
-    this.dirty = true;
+    // A row at a time from the floor up, so an engine that keeps only
+    // the top of the pool live can put the rest away as it comes.
+    const pour = setInterval(() => {
+      if (rows.length > 0) this.drops.push(...rows.shift()!);
+      this.dirty = true;
+      if (rows.length === 0) clearInterval(pour);
+    }, 50);
     return reached;
   }
 
@@ -517,6 +576,24 @@ export class World {
       }
     }
     this.dirty = true;
+  }
+
+  /** Whether the can in this slot of the state buffer is up against another. */
+  private touchingCan(slot: number) {
+    const x = this.state[slot * STRIDE + S_X];
+    const y = this.state[slot * STRIDE + S_Y];
+    // Centres closer than this may be touching whichever way the two lie.
+    const reach = Math.hypot(CAN_W, CAN_H) + 4;
+    for (let k = 0, n = this.count; k < n; k++) {
+      if (k === slot) continue;
+      const dx = this.state[k * STRIDE + S_X] - x;
+      const dy = this.state[k * STRIDE + S_Y] - y;
+      if (Math.abs(dx) > reach || Math.abs(dy) > reach) continue;
+      // Near enough to bother measuring: the gap between two boxes as wide
+      // and as tall as cans, each turned its own way.
+      if (boxGap(dx, dy, this.state[slot * STRIDE + S_ANGLE], this.state[k * STRIDE + S_ANGLE]) < 6) return true;
+    }
+    return false;
   }
 
   /** Start a burst: the can becomes a rocket whose thrust and spray fade
@@ -654,7 +731,13 @@ export class World {
     const wx = Math.cos(a);
     const wy = Math.sin(a);
     const g = Math.hypot(this.gravityNow.x, this.gravityNow.y) || 1;
-    const side = wx * this.gravityNow.x + wy * this.gravityNow.y >= 0 ? 1 : -1;
+    // The opening is on whichever side of the lid is lower. It only moves
+    // to the other side once that side is clearly lower: near upright the
+    // two are level, and choosing afresh each frame made the drink come out
+    // of the two sides by turns.
+    const lean = (wx * this.gravityNow.x + wy * this.gravityNow.y) / g;
+    if (entry.pourSide === undefined || Math.abs(lean) > POUR_SIDE_SWITCH) entry.pourSide = lean >= 0 ? 1 : -1;
+    const side = entry.pourSide;
     const off = side * (CAN_W / 2 - CAN_MOUTH / 2 - 3);
     const mx = this.state[o + S_X] + ux * (CAN_H / 2 + 4) + wx * off;
     const my = this.state[o + S_Y] + uy * (CAN_H / 2 + 4) + wy * off;
@@ -663,6 +746,7 @@ export class World {
     const glug = tip > GLUG_FROM ? 0.3 + 0.7 * Math.max(0, Math.sin(performance.now() * 0.001 * 2 * Math.PI * GLUG_HZ + id)) : 1;
     const poured = can.pour(tip, dt, (CAN_MOUTH * speed * glug * dt) / (CAN_W * CAN_H * settings.drinkVolume));
     if (poured <= 0) return 0;
+    this.pouredNow += poured;
     entry.pourDebt += poured;
     const perCan = dropsPerCan(this.particleArea);
     const drops = Math.floor(entry.pourDebt * perCan);
@@ -716,6 +800,51 @@ export class World {
     if (++this.gpuFrames % (gpu.solver === "pool" ? 1 : 6) === 0) this.send({ type: "levels", depths: gpu.depths.slice(), column: gpu.columnWidth });
   }
 
+  /** Set the sound of the liquid from what the engine measured this frame:
+   *  how hard liquid is landing, how much of it is moving, how much is
+   *  being poured and how fizzy it is. */
+  private soundWater(dt: number) {
+    if (dt <= 0) return;
+    const pour = this.pouredNow / dt;
+    this.pouredNow = 0;
+    let splash = this.fluidInfo[F_SPLASH];
+    let slosh = this.fluidInfo[F_SLOSH];
+    let count = this.fluidInfo[F_COUNT];
+    if (this.gpu) {
+      // The GPU engines keep their particles on the graphics card. What
+      // they do hand back is the depth of the pool in each column, so the
+      // liquid's movement is read off how fast those depths are changing.
+      const d = this.gpu.depths;
+      if (this.depthsBefore.length !== d.length) this.depthsBefore = d.slice();
+      let moved = 0;
+      let area = 0;
+      for (let c = 0; c < d.length; c++) {
+        moved += Math.abs(d[c] - this.depthsBefore[c]);
+        area += d[c];
+      }
+      if (moved > 0) {
+        // (Depths arrive less often than frames on some engines: spread
+        // what changed over the time since they last did.)
+        this.depthsBefore.set(d);
+        const rate = (moved * this.gpu.columnWidth) / Math.max(dt, this.depthsAge + dt);
+        this.depthsAge = 0;
+        this.gpuStir += (rate - this.gpuStir) * 0.5;
+      } else {
+        this.depthsAge += dt;
+        if (this.depthsAge > 0.25) this.gpuStir *= 0.8;
+      }
+      // In the units the particle engines report: as many particles as
+      // would cover the pool, and each px² a second on the move counted as
+      // a particle's worth of speed.
+      count = (area * this.gpu.columnWidth) / LF_PARTICLE_AREA;
+      slosh = this.gpuStir / LF_PARTICLE_AREA / 4;
+      splash = 0;
+    }
+    const sound = this.ear.hear({ pour, splash, slosh, count, fizz: this.renderer.liquid.fizzLevel, dt });
+    waterSound.set(sound);
+    if (sound.splash) sfx.splash(sound.splash.size, sound.splash.gain);
+  }
+
   /** Ask for a redraw and a hit-region refresh on the next frame. */
   invalidate() {
     this.dirty = true;
@@ -751,8 +880,17 @@ export class World {
       // knocked by other cans, or tossed by the laptop being shaken. What
       // counts is how sharply its velocity changes; falling freely does not.
       if (dt > 0) {
-        const accel = Math.hypot(vx - entry.vx, vy - entry.vy) / dt;
+        const jolt = Math.hypot(vx - entry.vx, vy - entry.vy);
+        const accel = jolt / dt;
+        // A can stopped or turned that sharply has hit something. (Not the
+        // one in the hand, which is being swung, nor one riding its own jet.)
+        if (jolt > KNOCK_FROM && id !== this.held && !entry.jet) sfx.knock(Math.min(1, (jolt - KNOCK_FROM) / KNOCK_SPAN), this.touchingCan(i));
         if (accel > SHAKE_THRESHOLD) {
+          // The drink in it slops against the can.
+          if (can.fill > SHAKE_SOUND_FILL && now - this.lastShake > SHAKE_SOUND_GAP) {
+            this.lastShake = now;
+            sfx.shake(Math.min(1, accel / (4 * SHAKE_THRESHOLD)), can.fill);
+          }
           const power = can.shake(accel, dt);
           if (power > 0) this.ignite(id, entry, o, power, true);
           else if (id === this.held && can.pressure > 0.8 && now - this.lastBuzz > 140) {
@@ -782,6 +920,7 @@ export class World {
       }
       const poured = this.simEngine === "lf" ? 0 : can.pour(tip, dt);
       if (poured > 0) {
+        this.pouredNow += poured;
         // Torricelli: liquid leaves a hole at the speed it would reach falling
         // from the surface above it, so a full, steeply tipped can pours fast
         // and the last of it dribbles. (Halved: a can mouth glugs.)
@@ -837,6 +976,7 @@ export class World {
     this.drops = [];
     this.renderer.liquid.sync(this.fluid, this.fluidInfo, this.bounds.width, this.bounds.floor, this.renderer.screenHeight);
     this.renderer.draw();
+    this.soundWater(dt);
     // Moving cans and CPU liquid bump the frame counter by themselves; the
     // GPU liquid has to be kept going from here.
     this.dirty = lively || this.held !== null || (this.gpu ? (this.gpu.busy ?? this.gpu.active) : false) || this.renderer.liquid.fizzing;
