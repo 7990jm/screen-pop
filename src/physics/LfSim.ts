@@ -142,6 +142,10 @@ type B2 = any;
 const FLIP_MIN_SPIN = 6;
 const FLIP_ASSIST = 0.12;
 const FLIP_STAND = 0.55;
+/** A flip's toss: how high it rises (px, whatever gravity is set to), and
+ *  sideways speed at most (px/s), the way the hand went. */
+const FLIP_TOSS_HEIGHT = 230;
+const FLIP_TOSS_SIDE = 450;
 type CanBody = { body: B2; fixture: B2; crush: number; swell: number; mass: number; hw: number; hh: number; flooded?: number; shownFlood?: number };
 
 let b: B2;
@@ -516,7 +520,8 @@ export class LfSim {
     if (thrown) {
       // Let go while spinning (as whirled, before the throw is toned down):
       // a flip, helped to land standing.
-      const whirled = Math.abs(can.body.GetAngularVelocity()) > FLIP_MIN_SPIN;
+      const spin = can.body.GetAngularVelocity();
+      const whirled = Math.abs(spin) > FLIP_MIN_SPIN;
       const v = can.body.GetLinearVelocity();
       const speed = Math.hypot(v.x, v.y) * UNIT;
       const from = this.trail[0];
@@ -527,6 +532,12 @@ export class LfSim {
       can.body.SetAngularVelocity(can.body.GetAngularVelocity() * keep);
       if (whirled) {
         for (const [id, c] of this.cans) if (c === can) this.flips.set(id, { age: 0, fell: false });
+        // Tossed up in a small arc the way the hand was going (not just
+        // dropped), still spinning as whirled.
+        const dx = from ? this.hand.tx - from.x : 0;
+        const side = Math.max(-1, Math.min(1, (dx * UNIT) / 200));
+        can.body.SetLinearVelocity(new b.b2Vec2((FLIP_TOSS_SIDE * side) / UNIT, -Math.sqrt(2 * Math.max(1000, this.gravity.y) * FLIP_TOSS_HEIGHT) / UNIT));
+        can.body.SetAngularVelocity(spin);
       }
     }
     this.world.DestroyJoint(joint);

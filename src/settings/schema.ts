@@ -84,6 +84,9 @@ function read(): Settings {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<Settings>;
     // Sensitivity used to be a name ("low", "mid", …); start those over at the default.
     if (typeof saved.slapLevel !== "number") delete saved.slapLevel;
+    // A cap below the slider's least (a later build saved 1, for one toy at a
+    // time) made each new can fade the last one; start it over.
+    if (typeof saved.maxCans === "number" && saved.maxCans < 20) delete saved.maxCans;
     // The GPU liquid became the default (the CPU one bogs down once much
     // has been poured); a choice saved before that is started over once.
     if (((saved as { engineDefault?: number }).engineDefault ?? 0) < 6) {
