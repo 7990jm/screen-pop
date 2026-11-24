@@ -142,6 +142,12 @@ type B2 = any;
 const FLIP_MIN_SPIN = 6;
 const FLIP_ASSIST = 0.12;
 const FLIP_STAND = 0.55;
+/** Stacking: how far to the side (px) a standing can below still catches a
+ *  falling one, how strongly it is drawn over it, and how tilted it may
+ *  land on it and still be set standing (more forgiving than the floor). */
+const STACK_CATCH = 160;
+const STACK_PULL = 0.15;
+const STACK_STAND = 0.8;
 /** A flip's toss: how high it rises (px, whatever gravity is set to), and
  *  sideways speed at most (px/s), the way the hand went. */
 const FLIP_TOSS_HEIGHT = 230;
@@ -1180,15 +1186,31 @@ export class LfSim {
       const p = body.GetPosition(), v = body.GetLinearVelocity();
       const a = body.GetAngle(), w = body.GetAngularVelocity();
       const reach = Math.abs(Math.cos(a)) * can.hh + Math.abs(Math.sin(a)) * can.hw;
-      const gap = (this.bounds.floor - (p.y * UNIT + reach)) / UNIT;
+      // What it lands on: the floor, or (stacking) the top of a can standing
+      // below it within catching reach - the highest such top.
+      let ground = this.bounds.floor;
+      let onto: CanBody | null = null;
+      for (const other of this.cans.values()) {
+        if (other === can || other === this.hand?.can) continue;
+        const q = other.body.GetPosition();
+        const oa = other.body.GetAngle();
+        if (Math.abs(Math.atan2(Math.sin(oa), Math.cos(oa))) > 0.2) continue;
+        const top = q.y * UNIT - other.hh;
+        if (top < p.y * UNIT || Math.abs(q.x - p.x) * UNIT > STACK_CATCH) continue;
+        if (top < ground) { ground = top; onto = other; }
+      }
+      const gap = (ground - (p.y * UNIT + reach)) / UNIT;
       if (v.y > 0) f.fell = true;
       // Upright is angle 0 (mod 2π): how far is the nearest one either way.
       const tilt = Math.atan2(Math.sin(a), Math.cos(a));
       if (f.fell && gap < 0.04 && Math.abs(v.y) < 3) {
-        if (Math.abs(tilt) < FLIP_STAND) {
-          body.SetTransform(new b.b2Vec2(p.x, (this.bounds.floor - can.hh) / UNIT), a - tilt);
+        if (Math.abs(tilt) < (onto ? STACK_STAND : FLIP_STAND)) {
+          // Set squarely on what it landed on (centred on a can below).
+          const x = onto ? onto.body.GetPosition().x : p.x;
+          body.SetTransform(new b.b2Vec2(x, (ground - can.hh) / UNIT), a - tilt);
           body.SetAngularVelocity(0);
-          body.SetLinearVelocity(new b.b2Vec2(v.x * 0.2, 0));
+          body.SetLinearVelocity(new b.b2Vec2(onto ? 0 : v.x * 0.2, 0));
+          if (onto) { onto.body.SetLinearVelocity(new b.b2Vec2(0, 0)); onto.body.SetAngularVelocity(0); }
           this.stood.push(id);
         }
         this.flips.delete(id);
@@ -1207,6 +1229,11 @@ export class LfSim {
       for (let k = 1; k < 8; k++) {
         const cand = (base + dir * k * 2 * Math.PI) / t;
         if (Math.abs(cand - w) < Math.abs(want - w)) want = cand;
+      }
+      // Over a can: drawn sideways to land on its middle.
+      if (onto) {
+        const dx = onto.body.GetPosition().x - p.x;
+        body.SetLinearVelocity(new b.b2Vec2(v.x + (dx / t - v.x) * Math.min(1, STACK_PULL + LIQUID_STEP / t), v.y));
       }
       // Gently at first, firmly as the floor nears.
       const k = Math.min(1, FLIP_ASSIST + LIQUID_STEP / t);

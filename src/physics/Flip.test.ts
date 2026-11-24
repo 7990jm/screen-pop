@@ -3,7 +3,7 @@
 import { beforeAll, expect, it, vi } from "vitest";
 import { LfSim } from "./LfSim";
 import { FLUID_INFO, FLUID_STRIDE } from "./Fluid";
-import { CAN_H, DEFAULT_GRAVITY, MAX_CANS, MAX_PARTICLES, STRIDE, S_ANGLE, S_ID, S_Y } from "./protocol";
+import { CAN_H, CAN_W, DEFAULT_GRAVITY, MAX_CANS, MAX_PARTICLES, STRIDE, S_ANGLE, S_ID, S_Y } from "./protocol";
 
 const FLOOR = 1100;
 beforeAll(async () => {
@@ -83,4 +83,28 @@ it("a toss from high up stays on screen (never over the top)", () => {
   expect(top).toBeGreaterThan(CAN_H / 2);
   // And it ends on the floor (a can that stood is not sent elsewhere).
   expect(s[S_Y]).toBeGreaterThan(FLOOR - CAN_H);
+});
+
+it("a can flipped over a standing can lands on top of it (a tower)", () => {
+  const { sim, s } = make();
+  sim.handle({ type: "spawn", id: 2, x: 980, y: FLOOR - CAN_H / 2, vx: 0, vy: 0, angle: 0, spin: 0, mass: 0.05 });
+  for (let i = 0; i < 60; i++) sim.step();
+  const r = (() => {
+    sim.handle({ type: "spawn", id: 1, x: 900, y: 500, vx: 0, vy: 0, angle: 0, spin: 0, mass: 0.05 });
+    sim.handle({ type: "grab", id: 1, localX: 0, localY: -CAN_H * 0.4, x: 900, y: 500 - CAN_H * 0.4 });
+    for (let i = 0; i < 54; i++) {
+      const a = (i / 18) * Math.PI * 2;
+      sim.handle({ type: "drag", x: 900 + Math.cos(a) * 120, y: 400 + Math.sin(a) * 120 });
+      sim.step(); sim.step();
+    }
+    sim.handle({ type: "release" });
+    for (let i = 0; i < 60 * 6; i++) sim.step();
+    sim.publish();
+    const at: Record<number, number[]> = {};
+    for (let i = 0; i < MAX_CANS; i++) at[s[i * STRIDE + S_ID]] = [s[i * STRIDE + 1], s[i * STRIDE + S_Y], s[i * STRIDE + S_ANGLE]];
+    return at;
+  })();
+  console.log(`stack: top can at ${r[1].map((v) => v.toFixed(1))}, bottom at ${r[2].map((v) => v.toFixed(1))}`);
+  expect(r[1][1]).toBeLessThan(r[2][1] - CAN_H * 0.8);
+  expect(Math.abs(r[1][0] - r[2][0])).toBeLessThan(CAN_W * 0.4);
 });
