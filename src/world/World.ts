@@ -112,13 +112,16 @@ function boxGap(dx: number, dy: number, a: number, b: number) {
  *  be to hit it back, how far past the glass a miss is called, and how much
  *  faster each return goes. */
 const RALLY_ID = -1;
-const RALLY_SPEED = 0.8;
-const RALLY_DEPTH = 4;
+const RALLY_SPEED = 0.42;
+const RALLY_DEPTH = 8;
 const RALLY_REACH = 0.55;
 const RALLY_LATE = 0.4;
 const RALLY_FASTER = 1.05;
 /** How many burst cans may rally at once. */
 const RALLY_MAX = 6;
+/** A can opened shaken this much (its spray share) rallies too, not only a
+ *  burst one. */
+const RALLY_FROM_SPRAY = 0.15;
 type Rally = {
   mesh: number; brand: number; style: number; x: number; y: number; z: number; speed: number; out: boolean;
   fromX: number; fromY: number; toX: number; toY: number; angle: number; spin: number; score: number;
@@ -611,7 +614,12 @@ export class World {
     const result = entry.can.open();
     if (!result) return;
     const o = slot * STRIDE;
-    if (result.burst > 0) {
+    if (result.burst === 0 && result.spray >= RALLY_FROM_SPRAY && this.rallies.length < RALLY_MAX) {
+      // Shaken a fair bit (not to bursting): still enough to fly off for a rally.
+      bump("opened");
+      sfx.hiss(result.spray);
+      this.startRally(pick.id, entry, o);
+    } else if (result.burst > 0) {
       // Opened while swollen right up, it is too much to hold on to.
       this.ignite(pick.id, entry, o, result.burst, result.burst >= FULL_SWELL);
     } else {
