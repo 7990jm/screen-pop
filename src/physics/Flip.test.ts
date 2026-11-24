@@ -69,3 +69,18 @@ it("a can flicked upward without whirling is tossed in an arc, not dropped", () 
   console.log(`toss: rose ${(y0 - top).toFixed(0)} px`);
   expect(y0 - top).toBeGreaterThan(150);
 });
+
+it("a toss from high up stays on screen (never over the top)", () => {
+  const { sim, s } = make();
+  sim.handle({ type: "spawn", id: 1, x: 900, y: 300, vx: 0, vy: 0, angle: 0, spin: 0, mass: 0.05 });
+  sim.handle({ type: "grab", id: 1, localX: 0, localY: 0, x: 900, y: 300 });
+  for (let i = 0; i < 30; i++) { sim.step(); sim.step(); }
+  for (let i = 0; i < 8; i++) { sim.handle({ type: "drag", x: 900, y: 300 - i * 30 }); sim.step(); sim.step(); }
+  sim.handle({ type: "release" });
+  let top = Infinity;
+  for (let i = 0; i < 200; i++) { sim.step(); sim.publish(); top = Math.min(top, s[S_Y]); }
+  console.log(`high toss: highest centre ${top.toFixed(0)} px`);
+  expect(top).toBeGreaterThan(CAN_H / 2);
+  // And it ends on the floor (a can that stood is not sent elsewhere).
+  expect(s[S_Y]).toBeGreaterThan(FLOOR - CAN_H);
+});

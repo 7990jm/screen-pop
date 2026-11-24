@@ -552,7 +552,10 @@ export class LfSim {
         // at least once on the way so it can land standing.
         const g = Math.max(1000, this.gravity.y);
         const high = whirled && !tossed ? FLIP_TOSS_HEIGHT : Math.min(TOSS_MAX_HEIGHT, FLIP_TOSS_HEIGHT + (-hvy - TOSS_FROM) * 0.25);
-        const up = Math.sqrt(2 * g * high);
+        // Never over the top of the screen (it would leave and drop back in
+        // from above): at most up to a can's height below the top.
+        const room = can.body.GetPosition().y * UNIT - CAN_H;
+        const up = Math.sqrt(2 * g * Math.max(60, Math.min(high, room)));
         const side = Math.max(-FLIP_TOSS_SIDE, Math.min(FLIP_TOSS_SIDE, hvx * 0.35));
         can.body.SetLinearVelocity(new b.b2Vec2(side / UNIT, -up / UNIT));
         const air = (2 * up) / g;
@@ -1183,7 +1186,7 @@ export class LfSim {
       const tilt = Math.atan2(Math.sin(a), Math.cos(a));
       if (f.fell && gap < 0.04 && Math.abs(v.y) < 3) {
         if (Math.abs(tilt) < FLIP_STAND) {
-          body.SetTransform(new b.b2Vec2(p.x, this.bounds.floor / UNIT - can.hh), a - tilt);
+          body.SetTransform(new b.b2Vec2(p.x, (this.bounds.floor - can.hh) / UNIT), a - tilt);
           body.SetAngularVelocity(0);
           body.SetLinearVelocity(new b.b2Vec2(v.x * 0.2, 0));
           this.stood.push(id);
