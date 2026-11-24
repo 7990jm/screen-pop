@@ -17,6 +17,8 @@ export function attachPointer(target: HTMLElement, world: World) {
 
   target.addEventListener("mousedown", (e) => {
     if (e.button !== 0) return;
+    // Can badminton: a click on the can coming back hits it.
+    if (world.rallyHit(e.clientX, e.clientY)) return;
     const pick = world.pick(e.clientX, e.clientY);
     if (!pick) return;
     holding = true;

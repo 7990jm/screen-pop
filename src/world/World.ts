@@ -106,6 +106,18 @@ function boxGap(dx: number, dy: number, a: number, b: number) {
 }
 
 /** `swell` is the pressure the can's physical body was last sized for. */
+/** Can badminton (docs, #rally): mesh id for the rally can, how fast it
+ *  crosses to the far wall (depth per second), how much smaller the far wall
+ *  makes it (size = 1 / (1 + depth * RALLY_DEPTH)), how near (depth) it must
+ *  be to hit it back, how far past the glass a miss is called, and how much
+ *  faster each return goes. */
+const RALLY_ID = -1;
+const RALLY_SPEED = 1.1;
+const RALLY_DEPTH = 4;
+const RALLY_REACH = 0.3;
+const RALLY_LATE = 0.12;
+const RALLY_FASTER = 1.07;
+
 type Entry = {
   can: Can; vx: number; vy: number; pourDebt: number; fade: number; fading: boolean; jet: Jet | null; swell: number;
   /** Which side of the lid it pours from (1 or -1), once it has. */
@@ -629,6 +641,11 @@ export class World {
   /** Start a burst: the can becomes a rocket whose thrust and spray fade
    *  out over a time that grows with how swollen it was. */
   private ignite(id: number, entry: Entry, o: number, power: number, tearFree = false) {
+    // Can badminton (docs, #rally): a burst can flies off into the screen.
+    if (!this.rally) {
+      this.startRally(id, entry, o);
+      return;
+    }
     const { can } = entry;
     // A can that goes off fully swollen (shaken past its limit, or opened
     // at full swell) tears free of the hand. One opened only part swollen
@@ -654,6 +671,104 @@ export class World {
     sfx.pop();
     buzz(HAPTIC_GENERIC);
     setTimeout(() => buzz(HAPTIC_GENERIC), 60);
+  }
+
+  // --- can badminton (docs, #rally) -----------------------------------------
+
+  private rally: {
+    brand: number; style: number; x: number; y: number; z: number; speed: number; out: boolean;
+    fromX: number; fromY: number; toX: number; toY: number; angle: number; spin: number; score: number;
+  } | null = null;
+
+  private startRally(id: number, entry: Entry, o: number) {
+    const x = this.state[o + S_X], y = this.state[o + S_Y];
+    // The first gulp still goes everywhere.
+    this.spray(entry, o, entry.can.vent(entry.can.fill * 0.12), 2.6, 1800);
+    if (this.held === id) { this.held = null; this.send({ type: "release" }); }
+    this.cans.delete(id);
+    this.send({ type: "remove", id });
+    const w = this.bounds.width, h = this.bounds.floor;
+    this.rally = {
+      brand: entry.can.brand, style: entry.style, x, y, z: 0, speed: RALLY_SPEED, out: true,
+      fromX: x, fromY: y, toX: w * (0.35 + 0.3 * Math.random()), toY: h * (0.35 + 0.3 * Math.random()),
+      angle: this.state[o + S_ANGLE], spin: (Math.random() < 0.5 ? -1 : 1) * (6 + 4 * Math.random()), score: 0,
+    };
+    bump("burst");
+    sfx.pop();
+    buzz(HAPTIC_GENERIC);
+    setTimeout(() => buzz(HAPTIC_GENERIC), 60);
+    this.dirty = true;
+  }
+
+  /** Where the rally can is drawn (px) and how big (1 = at the glass). */
+  private rallySeen() {
+    const r = this.rally!;
+    const s = 1 / (1 + RALLY_DEPTH * Math.max(0, r.z));
+    const cx = this.bounds.width / 2, cy = this.bounds.floor / 2;
+    return { x: cx + (r.x - cx) * s, y: cy + (r.y - cy) * s, s };
+  }
+
+  private stepRally(dt: number) {
+    const r = this.rally;
+    if (!r) return;
+    r.angle += r.spin * dt;
+    if (r.out) {
+      r.z += r.speed * dt;
+      const t = Math.min(1, r.z);
+      r.x = r.fromX + (r.toX - r.fromX) * t;
+      r.y = r.fromY + (r.toY - r.fromY) * t;
+      if (r.z >= 1) {
+        // 깡: off the far wall, back toward anywhere on the screen.
+        r.z = 1;
+        r.out = false;
+        r.fromX = r.x; r.fromY = r.y;
+        const w = this.bounds.width, h = this.bounds.floor;
+        r.toX = w * (0.12 + 0.76 * Math.random());
+        r.toY = h * (0.2 + 0.6 * Math.random());
+        const seen = this.rallySeen();
+        sfx.knock(1, true);
+        this.effects.stood(seen.x, seen.y);
+      }
+    } else {
+      r.z -= r.speed * dt;
+      const t = Math.min(1, 1 - r.z);
+      r.x = r.fromX + (r.toX - r.fromX) * t;
+      r.y = r.fromY + (r.toY - r.fromY) * t;
+      if (r.z < -RALLY_LATE) {
+        // Missed: it comes out through the glass and drops into the room.
+        this.effects.say(`랠리 ${r.score}`, r.x, r.y - CAN_H);
+        this.spawn(r.x, r.y, (Math.random() - 0.5) * 300, 300);
+        this.rally = null;
+        return;
+      }
+    }
+    const seen = this.rallySeen();
+    this.renderer.place(RALLY_ID, r.brand, r.style, seen.x, seen.y, r.angle, 0, 0, dt, {
+      swell: 0, crush: 0, scale: seen.s, open: true,
+    });
+  }
+
+  /** A click on the can coming back hits it away again. True if it did. */
+  rallyHit(px: number, py: number) {
+    const r = this.rally;
+    if (!r || r.out || r.z > RALLY_REACH) return false;
+    const seen = this.rallySeen();
+    if (Math.hypot(px - seen.x, py - seen.y) > CAN_H * seen.s * 0.75) return false;
+    r.out = true;
+    r.z = Math.max(0, r.z);
+    r.score++;
+    r.speed *= RALLY_FASTER;
+    r.spin = -r.spin * (1 + 0.1 * Math.random());
+    r.fromX = r.x; r.fromY = r.y;
+    r.toX = this.bounds.width * (0.2 + 0.6 * Math.random());
+    r.toY = this.bounds.floor * (0.2 + 0.6 * Math.random());
+    // From the hit point the far wall is reached at depth 1, starting here.
+    r.z = 0;
+    sfx.knock(0.75, true);
+    buzz(HAPTIC_GENERIC);
+    this.effects.stood(px, py);
+    this.effects.say(String(r.score), px, py - 60);
+    return true;
   }
 
   /** Advance one burst can's jet by `dt`. */
@@ -802,6 +917,11 @@ export class World {
       const w = c * CAN_W + s * CAN_H;
       const h = s * CAN_W + c * CAN_H;
       regions.push({ x: this.state[o + S_X] - w / 2, y: this.state[o + S_Y] - h / 2, w, h });
+    }
+    if (this.rally) {
+      const seen = this.rallySeen();
+      const r = CAN_H * Math.max(0.3, seen.s);
+      regions.push({ x: seen.x - r, y: seen.y - r, w: 2 * r, h: 2 * r });
     }
     void invoke("set_hit_regions", { regions });
   }
@@ -1004,6 +1124,11 @@ export class World {
       this.renderer.place(id, can.brand, entry.style, x, y, this.state[o + S_ANGLE], vx, vy, dt, {
         swell: can.pressure, crush: can.crushed, scale: entry.fade, open: can.state !== "sealed",
       });
+    }
+    if (this.rally) {
+      this.stepRally(dt);
+      if (this.rally) alive.add(RALLY_ID);
+      lively = true;
     }
     this.renderer.prune(alive);
 

@@ -42,6 +42,12 @@ export class Effects {
     }
   }
 
+  /** Big text that floats up and fades (a score). */
+  say(text: string, x: number, y: number) {
+    this.words.push({ text, x, y, age: 0 });
+  }
+  private words: { text: string; x: number; y: number; age: number }[] = [];
+
   /** A flipped can stood up here. */
   stood(x: number, y: number) {
     this.rings.push({ x, y, age: 0 });
@@ -138,6 +144,19 @@ export class Effects {
       }
     }
     this.sparks = this.sparks.filter((p) => p.life < p.max);
+    g.globalCompositeOperation = "source-over";
+    for (const w of this.words) {
+      w.age += dt;
+      const a = Math.max(0, 1 - w.age / 1.2);
+      g.font = "900 54px -apple-system, Helvetica, sans-serif";
+      g.textAlign = "center";
+      g.lineWidth = 6;
+      g.strokeStyle = `rgba(20,30,60,${a})`;
+      g.fillStyle = `rgba(255,230,90,${a})`;
+      g.strokeText(w.text, w.x, w.y - w.age * 60);
+      g.fillText(w.text, w.x, w.y - w.age * 60);
+    }
+    this.words = this.words.filter((w) => w.age < 1.2);
     g.globalCompositeOperation = "source-over";
   }
 }
