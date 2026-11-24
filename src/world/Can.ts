@@ -17,7 +17,7 @@ export const SHAKE_THRESHOLD = 30_000;
  *  two and a half seconds of hard shaking swells a can fully. */
 export const SHAKE_GAIN = 7e-6;
 /** Pressure a sealed can loses per second while it is left alone. */
-export const PRESSURE_DECAY = 0.04;
+export const PRESSURE_DECAY = 0.008;
 /** How far past full a can may be shaken (in the same units as pressure)
  *  before it bursts by itself. A threshold well beyond full: it takes about
  *  two more seconds of hard shaking. */

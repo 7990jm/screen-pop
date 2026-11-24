@@ -117,6 +117,12 @@ const RALLY_DEPTH = 4;
 const RALLY_REACH = 0.55;
 const RALLY_LATE = 0.4;
 const RALLY_FASTER = 1.05;
+/** How many burst cans may rally at once. */
+const RALLY_MAX = 6;
+type Rally = {
+  mesh: number; brand: number; style: number; x: number; y: number; z: number; speed: number; out: boolean;
+  fromX: number; fromY: number; toX: number; toY: number; angle: number; spin: number; score: number;
+};
 
 type Entry = {
   can: Can; vx: number; vy: number; pourDebt: number; fade: number; fading: boolean; jet: Jet | null; swell: number;
@@ -641,8 +647,9 @@ export class World {
   /** Start a burst: the can becomes a rocket whose thrust and spray fade
    *  out over a time that grows with how swollen it was. */
   private ignite(id: number, entry: Entry, o: number, power: number, tearFree = false) {
-    // Can badminton (docs, #rally): a burst can flies off into the screen.
-    if (!this.rally) {
+    // Can badminton (docs, #rally): a burst can flies off into the screen
+    // (several at once, each its own rally).
+    if (this.rallies.length < RALLY_MAX) {
       this.startRally(id, entry, o);
       return;
     }
@@ -675,10 +682,8 @@ export class World {
 
   // --- can badminton (docs, #rally) -----------------------------------------
 
-  private rally: {
-    brand: number; style: number; x: number; y: number; z: number; speed: number; out: boolean;
-    fromX: number; fromY: number; toX: number; toY: number; angle: number; spin: number; score: number;
-  } | null = null;
+  private rallies: Rally[] = [];
+  private rallyIds = 0;
 
   private startRally(id: number, entry: Entry, o: number) {
     const x = this.state[o + S_X], y = this.state[o + S_Y];
@@ -688,11 +693,12 @@ export class World {
     this.cans.delete(id);
     this.send({ type: "remove", id });
     const w = this.bounds.width, h = this.bounds.floor;
-    this.rally = {
+    this.rallies.push({
+      mesh: RALLY_ID - this.rallyIds++,
       brand: entry.can.brand, style: entry.style, x, y, z: 0, speed: RALLY_SPEED, out: true,
       fromX: x, fromY: y, toX: w * (0.35 + 0.3 * Math.random()), toY: h * (0.35 + 0.3 * Math.random()),
       angle: this.state[o + S_ANGLE], spin: (Math.random() < 0.5 ? -1 : 1) * (6 + 4 * Math.random()), score: 0,
-    };
+    });
     bump("burst");
     sfx.pop();
     buzz(HAPTIC_GENERIC);
@@ -701,8 +707,7 @@ export class World {
   }
 
   /** Where the rally can is drawn (px) and how big (1 = at the glass). */
-  private rallySeen() {
-    const r = this.rally!;
+  private rallySeen(r: Rally) {
     // In front of the glass (depth below 0) it keeps growing, coming at you:
     // up to 2.6 times its size before it is missed.
     const s = r.z >= 0 ? 1 / (1 + RALLY_DEPTH * r.z) : 1 - r.z * 4;
@@ -710,9 +715,8 @@ export class World {
     return { x: cx + (r.x - cx) * s, y: cy + (r.y - cy) * s, s };
   }
 
-  private stepRally(dt: number) {
-    const r = this.rally;
-    if (!r) return;
+  /** Advance one rally; false once it is over. */
+  private stepRally(r: Rally, dt: number): boolean {
     r.angle += r.spin * dt;
     if (r.out) {
       r.z += r.speed * dt;
@@ -727,7 +731,7 @@ export class World {
         const w = this.bounds.width, h = this.bounds.floor;
         r.toX = w * (0.25 + 0.5 * Math.random());
         r.toY = h * (0.3 + 0.4 * Math.random());
-        const seen = this.rallySeen();
+        const seen = this.rallySeen(r);
         sfx.knock(1, true);
         this.effects.stood(seen.x, seen.y);
       }
@@ -740,22 +744,27 @@ export class World {
         // Missed: it comes out through the glass and drops into the room.
         this.effects.say(`랠리 ${r.score}`, r.x, r.y - CAN_H);
         this.spawn(r.x, r.y, (Math.random() - 0.5) * 300, 300);
-        this.rally = null;
-        return;
+        return false;
       }
     }
-    const seen = this.rallySeen();
-    this.renderer.place(RALLY_ID, r.brand, r.style, seen.x, seen.y, r.angle, 0, 0, dt, {
+    const seen = this.rallySeen(r);
+    this.renderer.place(r.mesh, r.brand, r.style, seen.x, seen.y, r.angle, 0, 0, dt, {
       swell: 0, crush: 0, scale: seen.s, open: true,
     });
+    return true;
   }
 
   /** A click on the can coming back hits it away again. True if it did. */
   rallyHit(px: number, py: number) {
-    const r = this.rally;
-    if (!r || r.out || r.z > RALLY_REACH) return false;
-    const seen = this.rallySeen();
-    if (Math.hypot(px - seen.x, py - seen.y) > CAN_H * Math.max(0.6, seen.s) * 1.1) return false;
+    // The nearest one coming back under the click.
+    let r: Rally | null = null;
+    for (const q of this.rallies) {
+      if (q.out || q.z > RALLY_REACH) continue;
+      const seen = this.rallySeen(q);
+      if (Math.hypot(px - seen.x, py - seen.y) > CAN_H * Math.max(0.6, seen.s) * 1.1) continue;
+      if (!r || q.z < r.z) r = q;
+    }
+    if (!r) return false;
     r.out = true;
     r.z = Math.max(0, r.z);
     r.score++;
@@ -920,8 +929,8 @@ export class World {
       const h = s * CAN_W + c * CAN_H;
       regions.push({ x: this.state[o + S_X] - w / 2, y: this.state[o + S_Y] - h / 2, w, h });
     }
-    if (this.rally) {
-      const seen = this.rallySeen();
+    for (const q of this.rallies) {
+      const seen = this.rallySeen(q);
       const r = CAN_H * Math.max(0.3, seen.s);
       regions.push({ x: seen.x - r, y: seen.y - r, w: 2 * r, h: 2 * r });
     }
@@ -1127,9 +1136,9 @@ export class World {
         swell: can.pressure, crush: can.crushed, scale: entry.fade, open: can.state !== "sealed",
       });
     }
-    if (this.rally) {
-      this.stepRally(dt);
-      if (this.rally) alive.add(RALLY_ID);
+    if (this.rallies.length) {
+      this.rallies = this.rallies.filter((r) => this.stepRally(r, dt));
+      for (const r of this.rallies) alive.add(r.mesh);
       lively = true;
     }
     this.renderer.prune(alive);
