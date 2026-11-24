@@ -187,10 +187,11 @@ export class World {
     }
     this.sim.onmessage = (e: MessageEvent<FromSim>) => {
       const m = e.data;
-      if (m.type === "gone") this.cans.delete(m.id);
+      if (m.type === "gone") { this.cans.delete(m.id); void invoke("diag", { msg: `can ${m.id} gone: left the screen` }); }
       else if (m.type === "drained") {
         // Shrinks away down the hole rather than vanishing outright.
         const entry = this.cans.get(m.id);
+        void invoke("diag", { msg: `can ${m.id} fading: carried into the drain` });
         if (entry && !entry.fading) {
           entry.fading = true;
           this.onBinned();
@@ -269,7 +270,7 @@ export class World {
     // Past the cap the oldest can still standing makes way for the new one.
     if (this.cans.size >= Math.min(MAX_CANS, settings.maxCans)) {
       const oldest = [...this.cans.values()].find((e) => !e.fading);
-      if (oldest) oldest.fading = true;
+      if (oldest) { oldest.fading = true; void invoke("diag", { msg: `a can fading: over the cap (${settings.maxCans})` }); }
       if (this.cans.size >= MAX_CANS) return;
     }
     bump("summoned");
@@ -524,6 +525,7 @@ export class World {
       .filter((e) => !e.fading)
       .sort((a, b) => Number(b.can.crushable) + b.can.crushed - (Number(a.can.crushable) + a.can.crushed));
     for (const entry of order.slice(0, Math.ceil(order.length * share))) entry.fading = true;
+    if (order.length) void invoke("diag", { msg: `cans fading: swept (${share.toFixed(2)})` });
     this.gpu?.remove(share);
     this.send({ type: "dry", share });
     this.dirty = true;
@@ -988,6 +990,7 @@ export class World {
         this.cans.delete(id);
         alive.delete(id);
         this.send({ type: "remove", id });
+        void invoke("diag", { msg: `can ${id} removed: ${binned ? "tossed away" : "faded"}` });
         if (binned) {
           sfx.clank();
           this.onBinned();
