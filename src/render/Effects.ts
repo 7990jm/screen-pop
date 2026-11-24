@@ -1,0 +1,134 @@
+// Flip effects (docs, #flip): a glowing spin ring with a tail around a can
+// being whirled (the faster, the brighter and longer), sparkles thrown off
+// it, and a starburst when a flipped can lands standing.
+type Spark = { x: number; y: number; vx: number; vy: number; life: number; max: number; size: number; hue: number; star: boolean };
+
+export class Effects {
+  private c = document.createElement("canvas");
+  private g = this.c.getContext("2d")!;
+  private sparks: Spark[] = [];
+  private rings: { x: number; y: number; age: number }[] = [];
+  private spin: { x: number; y: number; angle: number; w: number; r: number } | null = null;
+  private last = performance.now();
+
+  constructor() {
+    Object.assign(this.c.style, { position: "fixed", inset: "0", pointerEvents: "none", zIndex: "5" });
+    document.body.appendChild(this.c);
+    const size = () => {
+      const d = devicePixelRatio || 1;
+      this.c.width = innerWidth * d;
+      this.c.height = innerHeight * d;
+      this.c.style.width = innerWidth + "px";
+      this.c.style.height = innerHeight + "px";
+      this.g.setTransform(d, 0, 0, d, 0, 0);
+    };
+    size();
+    addEventListener("resize", size);
+    const loop = () => { requestAnimationFrame(loop); this.draw(); };
+    requestAnimationFrame(loop);
+  }
+
+  /** The can in hand this frame (null when none): where, its turn and spin. */
+  whirl(at: { x: number; y: number; angle: number; w: number; r: number } | null) {
+    this.spin = at;
+  }
+
+  /** A flipped can stood up here. */
+  stood(x: number, y: number) {
+    this.rings.push({ x, y, age: 0 });
+    for (let i = 0; i < 26; i++) {
+      const a = -Math.PI * (0.1 + 0.8 * Math.random());
+      const s = 250 + Math.random() * 450;
+      this.sparks.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0, max: 0.6 + Math.random() * 0.4, size: 5 + Math.random() * 7, hue: 40 + Math.random() * 20, star: true });
+    }
+  }
+
+  private draw() {
+    const now = performance.now();
+    const dt = Math.min(0.05, (now - this.last) / 1000);
+    this.last = now;
+    const g = this.g;
+    g.clearRect(0, 0, innerWidth, innerHeight);
+    g.globalCompositeOperation = "lighter";
+    const s = this.spin;
+    if (s) {
+      const speed = Math.min(1, Math.max(0, (Math.abs(s.w) - 4) / 16));
+      if (speed > 0) {
+        // The ring the can sweeps, and a tail behind its turning end.
+        const dir = Math.sign(s.w);
+        const tail = 0.6 + speed * 2.6;
+        for (let k = 0; k < 3; k++) {
+          const r = s.r * (0.85 + k * 0.12);
+          const steps = 24;
+          for (let i = 0; i < steps; i++) {
+            const a0 = s.angle - Math.PI / 2 - dir * (tail * i) / steps;
+            const a1 = s.angle - Math.PI / 2 - dir * (tail * (i + 1)) / steps;
+            const fade = (1 - i / steps) * speed * (1 - k * 0.3);
+            g.strokeStyle = `hsla(${200 + k * 15},100%,${65 + 20 * (1 - i / steps)}%,${fade})`;
+            g.lineWidth = (10 - k * 3) * (1 - i / steps) + 1;
+            g.lineCap = "round";
+            g.beginPath();
+            g.arc(s.x, s.y, r, a0, a1, dir > 0);
+            g.stroke();
+            // The other end of the can sweeps the same circle opposite.
+            g.beginPath();
+            g.arc(s.x, s.y, r, a0 + Math.PI, a1 + Math.PI, dir > 0);
+            g.stroke();
+          }
+        }
+        // A soft glow in the middle.
+        const glow = g.createRadialGradient(s.x, s.y, 0, s.x, s.y, s.r * 1.1);
+        glow.addColorStop(0, `hsla(205,100%,70%,${0.25 * speed})`);
+        glow.addColorStop(1, "hsla(205,100%,60%,0)");
+        g.fillStyle = glow;
+        g.beginPath();
+        g.arc(s.x, s.y, s.r * 1.1, 0, Math.PI * 2);
+        g.fill();
+        // Sparkles flung off the ends.
+        if (Math.random() < speed * 1.5) for (const end of [0, Math.PI]) {
+          const a = s.angle - Math.PI / 2 + end;
+          const x = s.x + Math.cos(a) * s.r, y = s.y + Math.sin(a) * s.r;
+          const tv = s.w * s.r * 0.5;
+          this.sparks.push({ x, y, vx: -Math.sin(a) * tv + (Math.random() - 0.5) * 80, vy: Math.cos(a) * tv + (Math.random() - 0.5) * 80, life: 0, max: 0.35 + Math.random() * 0.25, size: 2 + Math.random() * 4, hue: 190 + Math.random() * 40, star: false });
+        }
+      }
+    }
+    for (const r of this.rings) {
+      r.age += dt;
+      const t = r.age / 0.5;
+      g.strokeStyle = `hsla(45,100%,70%,${Math.max(0, 1 - t)})`;
+      g.lineWidth = 6 * (1 - t) + 1;
+      g.beginPath();
+      g.ellipse(r.x, r.y, 30 + 160 * t, 8 + 30 * t, 0, 0, Math.PI * 2);
+      g.stroke();
+    }
+    this.rings = this.rings.filter((r) => r.age < 0.5);
+    for (const p of this.sparks) {
+      p.life += dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += (p.star ? 900 : 0) * dt;
+      p.vx *= 0.97;
+      const a = Math.max(0, 1 - p.life / p.max);
+      g.fillStyle = `hsla(${p.hue},100%,75%,${a})`;
+      if (p.star) {
+        g.save();
+        g.translate(p.x, p.y);
+        g.rotate(p.life * 8);
+        g.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const rr = i % 2 ? p.size * 0.4 : p.size;
+          g.lineTo(Math.cos((i * Math.PI) / 5) * rr, Math.sin((i * Math.PI) / 5) * rr);
+        }
+        g.fill();
+        g.restore();
+      } else {
+        g.beginPath();
+        g.arc(p.x, p.y, p.size * a, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+    this.sparks = this.sparks.filter((p) => p.life < p.max);
+    g.globalCompositeOperation = "source-over";
+  }
+}

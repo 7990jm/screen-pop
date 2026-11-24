@@ -1,0 +1,55 @@
+// Flip (docs, #flip): a can whirled in the hand and let go while spinning
+// is helped to land standing; one let go without spin is not a flip.
+import { beforeAll, expect, it, vi } from "vitest";
+import { LfSim } from "./LfSim";
+import { FLUID_INFO, FLUID_STRIDE } from "./Fluid";
+import { CAN_H, DEFAULT_GRAVITY, MAX_CANS, MAX_PARTICLES, STRIDE, S_ANGLE, S_ID, S_Y } from "./protocol";
+
+const FLOOR = 1100;
+beforeAll(async () => {
+  const { readFileSync } = (await import(/* @vite-ignore */ `node:${"fs"}`)) as { readFileSync(path: string): Uint8Array<ArrayBuffer> };
+  vi.stubGlobal("fetch", async (url: string) => new Response(readFileSync(`.${url}`), { headers: { "content-type": "application/wasm" } }));
+  await LfSim.ready();
+});
+
+function make() {
+  const state = new SharedArrayBuffer(MAX_CANS * STRIDE * 4);
+  const sim = new LfSim({
+    type: "init", shared: true, meta: new SharedArrayBuffer(8), state, bounds: { width: 1800, floor: FLOOR }, gravity: DEFAULT_GRAVITY,
+    fluid: new SharedArrayBuffer(MAX_PARTICLES * FLUID_STRIDE * 4), fluidInfo: new SharedArrayBuffer(FLUID_INFO * 4), particles: MAX_PARTICLES, palette: [0.5, 1, 0.3], engine: "lf",
+  });
+  return { sim, s: new Float32Array(state) };
+}
+
+function flip(seed: number, turns: number, radius: number) {
+  const { sim, s } = make();
+  const stood: number[] = [];
+  sim.handle({ type: "spawn", id: 1, x: 900, y: 600, vx: 0, vy: 0, angle: 0, spin: 0, mass: 0.05 });
+  sim.handle({ type: "grab", id: 1, localX: 0, localY: -CAN_H * 0.4, x: 900, y: 600 - CAN_H * 0.4 });
+  // Whirl the hand in small circles, then let go going up.
+  const steps = Math.round(turns * 18);
+  for (let i = 0; i < steps; i++) {
+    const a = (i / 18) * Math.PI * 2 + seed;
+    sim.handle({ type: "drag", x: 900 + Math.cos(a) * radius, y: 500 + Math.sin(a) * radius });
+    sim.step(); sim.step();
+  }
+  sim.publish();
+  let spin = 0;
+  for (let i = 0; i < MAX_CANS; i++) if (s[i * STRIDE + S_ID] === 1) spin = s[i * STRIDE + 7];
+  const can = (sim as unknown as { cans: Map<number, { body: { GetAngularVelocity(): number } }> }).cans.get(1)!;
+  spin = can.body.GetAngularVelocity();
+  sim.handle({ type: "release" });
+  const flipping = (sim as unknown as { flips: Map<number, unknown> }).flips.size > 0;
+  for (let i = 0; i < 60 * 8; i++) { sim.step(); stood.push(...sim.takeStood()); }
+  sim.publish();
+  let angle = 0, y = 0;
+  for (let i = 0; i < MAX_CANS; i++) if (s[i * STRIDE + S_ID] === 1) { angle = s[i * STRIDE + S_ANGLE]; y = s[i * STRIDE + S_Y]; }
+  return { stood: stood.length > 0, tilt: Math.abs(Math.atan2(Math.sin(angle), Math.cos(angle))), y, spin, flipping };
+}
+
+it("a can whirled and let go lands standing, most times", () => {
+  const runs = [0, 0.7, 1.4, 2.1, 2.8, 3.5, 4.2, 4.9].map((seed) => flip(seed, 3, 120));
+  console.log(runs.map((r) => `${r.stood ? "stood" : "fell"} ${(r.tilt * 57).toFixed(0)}° y${r.y.toFixed(0)} w${r.spin.toFixed(1)} ${r.flipping ? "flip" : "-"}`).join(", "));
+  const ok = runs.filter((r) => r.stood && r.tilt < 0.05).length;
+  expect(ok).toBeGreaterThanOrEqual(5);
+});

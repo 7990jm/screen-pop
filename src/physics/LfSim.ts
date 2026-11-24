@@ -137,6 +137,11 @@ type Init = Extract<ToSim, { type: "init" }>;
 // handful used here are spelled out by use instead.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type B2 = any;
+/** Spin (rad/s) at release that makes it a flip; how much of the gap to the
+ *  wanted spin is closed each step; how near upright a landing stands. */
+const FLIP_MIN_SPIN = 6;
+const FLIP_ASSIST = 0.12;
+const FLIP_STAND = 0.55;
 type CanBody = { body: B2; fixture: B2; crush: number; swell: number; mass: number; hw: number; hh: number; flooded?: number; shownFlood?: number };
 
 let b: B2;
@@ -509,6 +514,9 @@ export class LfSim {
     if (!this.hand) return;
     const { can, joint } = this.hand;
     if (thrown) {
+      // Let go while spinning (as whirled, before the throw is toned down):
+      // a flip, helped to land standing.
+      const whirled = Math.abs(can.body.GetAngularVelocity()) > FLIP_MIN_SPIN;
       const v = can.body.GetLinearVelocity();
       const speed = Math.hypot(v.x, v.y) * UNIT;
       const from = this.trail[0];
@@ -517,6 +525,9 @@ export class LfSim {
       const keep = THROW_KEEP_MIN + (THROW_KEEP_MAX - THROW_KEEP_MIN) * power;
       can.body.SetLinearVelocity(new b.b2Vec2(v.x * keep, v.y * keep));
       can.body.SetAngularVelocity(can.body.GetAngularVelocity() * keep);
+      if (whirled) {
+        for (const [id, c] of this.cans) if (c === can) this.flips.set(id, { age: 0, fell: false });
+      }
     }
     this.world.DestroyJoint(joint);
     can.body.SetAngularDamping(tuning.freeAngularDamping);
@@ -589,6 +600,7 @@ export class LfSim {
     if (this.drain !== null) this.runDrain(this.drain);
     this.world.Step(LIQUID_STEP, VELOCITY_PASSES, POSITION_PASSES, PARTICLE_PASSES);
     this.hear(this.drag());
+    if (this.flips.size) this.assistFlips();
     if (FREEZE_DEPTHS && ++this.ticks % DEPTHS_EVERY === 0) this.settleDepths();
     if (DEEP_POOL) this.runDeep();
     this.steady += LIQUID_STEP;
@@ -1094,6 +1106,64 @@ export class LfSim {
       if (this.reported.has(id)) continue;
       const p = can.body.GetPosition();
       if (Math.abs(p.x * UNIT - x) < DRAIN_SWALLOW && p.y * UNIT > this.bounds.floor - CAN_H) this.drained.add(id);
+    }
+  }
+
+  /** Cans that just landed standing from a flip (see docs, #flip). */
+  takeStood(): number[] {
+    const ids = this.stood;
+    this.stood = [];
+    return ids;
+  }
+  private stood: number[] = [];
+  /** Cans let go spinning: helped to land upright. */
+  private flips = new Map<number, { age: number; fell: boolean }>();
+
+  /** Flip assist. While a spun can falls, its spin is eased so that it is
+   *  upright (the nearest upright ahead in the way it turns) just as it
+   *  reaches the floor; landing within FLIP_STAND of upright, it is set
+   *  standing. Otherwise it falls as it would. */
+  private assistFlips() {
+    const g = this.gravity.y / UNIT;
+    for (const [id, f] of this.flips) {
+      const can = this.cans.get(id);
+      f.age += LIQUID_STEP;
+      if (!can || f.age > 4 || this.hand?.can === can) { this.flips.delete(id); continue; }
+      const body = can.body;
+      const p = body.GetPosition(), v = body.GetLinearVelocity();
+      const a = body.GetAngle(), w = body.GetAngularVelocity();
+      const reach = Math.abs(Math.cos(a)) * can.hh + Math.abs(Math.sin(a)) * can.hw;
+      const gap = (this.bounds.floor - (p.y * UNIT + reach)) / UNIT;
+      if (v.y > 0) f.fell = true;
+      // Upright is angle 0 (mod 2π): how far is the nearest one either way.
+      const tilt = Math.atan2(Math.sin(a), Math.cos(a));
+      if (f.fell && gap < 0.04 && Math.abs(v.y) < 3) {
+        if (Math.abs(tilt) < FLIP_STAND) {
+          body.SetTransform(new b.b2Vec2(p.x, this.bounds.floor / UNIT - can.hh), a - tilt);
+          body.SetAngularVelocity(0);
+          body.SetLinearVelocity(new b.b2Vec2(v.x * 0.2, 0));
+          this.stood.push(id);
+        }
+        this.flips.delete(id);
+        continue;
+      }
+      if (!f.fell || gap <= 0) continue;
+      // Time left to the floor: gap = v t + g t² / 2.
+      const t = (-v.y + Math.sqrt(v.y * v.y + 2 * g * gap)) / g;
+      if (t <= 0.02) continue;
+      // Turn still needed to the next upright in the way it spins.
+      const dir = Math.sign(w) || 1;
+      const base = dir > 0 ? (2 * Math.PI - ((tilt + 2 * Math.PI) % (2 * Math.PI))) % (2 * Math.PI) : -((tilt + 2 * Math.PI) % (2 * Math.PI));
+      // Of the uprights ahead (this one, one more turn, two more...), the one
+      // that asks the least change of spin.
+      let want = base / t;
+      for (let k = 1; k < 8; k++) {
+        const cand = (base + dir * k * 2 * Math.PI) / t;
+        if (Math.abs(cand - w) < Math.abs(want - w)) want = cand;
+      }
+      // Gently at first, firmly as the floor nears.
+      const k = Math.min(1, FLIP_ASSIST + LIQUID_STEP / t);
+      body.SetAngularVelocity(w + (want - w) * k);
     }
   }
 

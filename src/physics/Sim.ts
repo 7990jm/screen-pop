@@ -558,6 +558,10 @@ export class Sim {
   }
 
   /** Cans the open drain has swallowed since this was last asked. */
+  takeStood(): number[] {
+    return [];
+  }
+
   takeDrained(): number[] {
     if (this.drained.size === 0) return [];
     const ids = [...this.drained].filter((id) => this.bodies.has(id));

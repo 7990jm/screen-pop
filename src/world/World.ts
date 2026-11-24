@@ -8,6 +8,7 @@ import {
 import { FLUID_INFO, FLUID_STRIDE, F_COUNT, F_DRAINING, F_SLOSH, F_SPLASH, PARTICLE_AREA } from "../physics/Fluid";
 import { BRANDS, CRUSH_STYLES, crushShare } from "../render/CanMesh";
 import { Renderer } from "../render/Renderer";
+import { Effects } from "../render/Effects";
 import { buzz, HAPTIC_ALIGNMENT, HAPTIC_GENERIC, HAPTIC_LEVEL_CHANGE } from "../input/haptics";
 import { settings } from "../settings/schema";
 import { bump } from "../settings/stats";
@@ -144,6 +145,9 @@ export class World {
   private regionsSent = 0;
   private lastBuzz = 0;
   private lastShake = 0;
+  /** Spin ring and flip starbursts (docs, #flip). */
+  private effects = new Effects();
+  private whirl: { angle: number; w: number } | null = null;
   /** Drink poured out of cans' mouths this frame, in cans. */
   private pouredNow = 0;
   private readonly ear = new WaterEar();
@@ -189,6 +193,16 @@ export class World {
         if (entry && !entry.fading) {
           entry.fading = true;
           this.onBinned();
+        }
+      }
+      else if (m.type === "stood") {
+        // A flip landed standing: starburst at its foot, a knock on the floor.
+        for (let i = 0, n = this.count; i < n; i++) {
+          const o = i * STRIDE;
+          if (this.state[o + S_ID] !== m.id) continue;
+          this.effects.stood(this.state[o + S_X], this.state[o + S_Y] + CAN_H / 2);
+          sfx.knock(0.7, false);
+          buzz(HAPTIC_ALIGNMENT);
         }
       }
       else if (m.type === "frame") {
@@ -548,6 +562,8 @@ export class World {
     this.send({ type: "drag", x, y });
   }
   release() {
+    this.whirl = null;
+    this.effects.whirl(null);
     // Letting go of a crushed can while flicking it upward throws it away.
     const entry = this.held === null ? undefined : this.cans.get(this.held);
     if (entry && entry.can.crushed >= THROW_AWAY_CRUSH && entry.vy < -TOSS_SPEED) entry.tossed = true;
@@ -873,6 +889,7 @@ export class World {
     const flying: number[] = [];
     const primed: number[] = [];
     const alive = new Set<number>();
+    if (this.held === null && this.whirl) { this.whirl = null; this.effects.whirl(null); }
     for (let i = 0, n = this.count; i < n; i++) {
       const o = i * STRIDE;
       const id = this.state[o + S_ID];
@@ -882,6 +899,16 @@ export class World {
       const { can } = entry;
       const vx = this.state[o + S_VX];
       const vy = this.state[o + S_VY];
+      // The can in hand: how fast it is being whirled, for the spin ring.
+      if (id === this.held && dt > 0) {
+        const angle = this.state[o + S_ANGLE];
+        const prev = this.whirl;
+        let d = prev ? angle - prev.angle : 0;
+        d = Math.atan2(Math.sin(d), Math.cos(d));
+        const w = prev ? prev.w + (d / dt - prev.w) * 0.3 : 0;
+        this.whirl = { angle, w };
+        this.effects.whirl({ x: this.state[o + S_X], y: this.state[o + S_Y], angle, w, r: CAN_H * 0.62 });
+      }
 
       // Any can that is thrown about swells, whether it is in the hand,
       // knocked by other cans, or tossed by the laptop being shaken. What
