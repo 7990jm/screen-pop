@@ -114,13 +114,14 @@ function boxGap(dx: number, dy: number, a: number, b: number) {
 const RALLY_ID = -1;
 const RALLY_SPEED = 0.42;
 const RALLY_DEPTH = 14;
-/** Share of the way back at which it bounces on the court. */
-const RALLY_BOUNCE_AT = 0.6;
+/** How high (share of the screen) it arcs on its way back. */
+const RALLY_HIGH = 0.3;
 const RALLY_REACH = 0.55;
 const RALLY_LATE = 0.4;
 const RALLY_FASTER = 1.05;
 /** How many burst cans may rally at once. */
 const RALLY_MAX = 6;
+const BEST_KEY = "screenpop.rallyBest";
 /** A can opened shaken this much (its spray share) rallies too, not only a
  *  burst one. */
 const RALLY_FROM_SPRAY = 0.15;
@@ -693,6 +694,11 @@ export class World {
   // --- can badminton (docs, #rally) -----------------------------------------
 
   private rallies: Rally[] = [];
+  /** Hits in a row across every rally, until any can is missed, and the
+   *  best run ever (kept on this computer). */
+  private combo = 0;
+  private best = (() => { try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch { return 0; } })();
+  private newBest = false;
   private rallyIds = 0;
 
   private startRally(id: number, entry: Entry, o: number) {
@@ -750,26 +756,17 @@ export class World {
         this.effects.stood(seen.x, seen.y);
       }
     } else {
-      // Back toward you: it drops to the court, bounces once (통), and
-      // rises to where it can be hit.
+      // Back toward you like a shuttlecock: up in a high arc, then
+      // dropping toward where it can be hit (no bounce).
       r.z -= r.speed * dt;
       const t = Math.max(0, 1 - r.z);
       r.x = r.fromX + (r.toX - r.fromX) * Math.min(1, t);
-      const floorY = h * 0.97;
-      if (t < RALLY_BOUNCE_AT) {
-        const u = t / RALLY_BOUNCE_AT;
-        r.y = r.fromY + (floorY - r.fromY) * u * u;
-      } else {
-        if (!r.bounced) {
-          r.bounced = true;
-          sfx.knock(0.3, false);
-        }
-        const u = Math.min(1, (t - RALLY_BOUNCE_AT) / (1 - RALLY_BOUNCE_AT));
-        r.y = floorY + (r.toY - floorY) * Math.sin((Math.PI / 2) * u);
-      }
+      r.y = r.fromY + (r.toY - r.fromY) * t - RALLY_HIGH * h * Math.sin(Math.PI * Math.min(1, t));
       if (r.z < -RALLY_LATE) {
         // Missed: it comes out through the glass and drops into the room.
-        this.effects.say(`랠리 ${r.score}`, r.x, r.y - CAN_H);
+        this.effects.say(this.newBest ? `NEW BEST ${this.combo}!` : `MISS`, r.x, r.y - CAN_H);
+        this.combo = 0;
+        this.newBest = false;
         this.spawn(r.x, r.y, (Math.random() - 0.5) * 300, 300);
         return false;
       }
@@ -794,7 +791,7 @@ export class World {
     if (!r) return false;
     // The shot, by timing: early a slow high lob, right at the glass a
     // perfect drive, late (already past it, coming at you) a fast flat smash.
-    const shot = r.z > 0.3 ? { name: "LOB", pace: 0.75, arc: 0.32 }
+    const shot = r.z > 0.3 ? { name: "CLEAR", pace: 0.75, arc: 0.32 }
       : Math.abs(r.z) < 0.08 ? { name: "PERFECT!", pace: 1.2, arc: 0.14 }
       : r.z < 0 ? { name: "SMASH!", pace: 1.6, arc: 0.04 }
       : { name: "", pace: 1, arc: 0.2 };
@@ -804,6 +801,13 @@ export class World {
     const w = this.bounds.width;
     r.out = true;
     r.score++;
+    this.combo++;
+    if (this.combo > this.best) {
+      if (!this.newBest && this.best > 0) this.effects.say("NEW BEST!", this.bounds.width / 2, 150);
+      this.newBest = true;
+      this.best = this.combo;
+      try { localStorage.setItem(BEST_KEY, String(this.best)); } catch { /* not kept */ }
+    }
     r.speed *= RALLY_FASTER;
     r.pace = shot.pace;
     r.arc = shot.arc;
@@ -1173,6 +1177,7 @@ export class World {
         swell: can.pressure, crush: can.crushed, scale: entry.fade, open: can.state !== "sealed",
       });
     }
+    this.effects.score(this.rallies.length || this.combo ? { now: this.combo, best: this.best, hot: this.newBest } : null);
     if (this.rallies.length) {
       this.rallies = this.rallies.filter((r) => this.stepRally(r, dt));
       for (const r of this.rallies) alive.add(r.mesh);

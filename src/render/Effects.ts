@@ -42,6 +42,12 @@ export class Effects {
     }
   }
 
+  /** The rally scoreboard (null hides it). */
+  score(s: { now: number; best: number; hot: boolean } | null) {
+    this.board = s;
+  }
+  private board: { now: number; best: number; hot: boolean } | null = null;
+
   /** Big text that floats up and fades (a score). */
   say(text: string, x: number, y: number) {
     this.words.push({ text, x, y, age: 0 });
@@ -157,6 +163,22 @@ export class Effects {
       g.fillText(w.text, w.x, w.y - w.age * 60);
     }
     this.words = this.words.filter((w) => w.age < 1.2);
+    if (this.board) {
+      const b = this.board, cx = innerWidth / 2;
+      g.textAlign = "center";
+      g.fillStyle = "rgba(15,20,35,0.55)";
+      g.beginPath();
+      g.roundRect(cx - 150, 36, 300, 74, 18);
+      g.fill();
+      g.font = "900 40px -apple-system, Helvetica, sans-serif";
+      g.fillStyle = b.hot ? "#ffd84a" : "#ffffff";
+      g.fillText(String(b.now), cx, 84);
+      g.font = "700 15px -apple-system, Helvetica, sans-serif";
+      g.fillStyle = "rgba(255,255,255,0.75)";
+      g.fillText("연속", cx - 95, 80);
+      g.fillStyle = b.hot ? "#ffd84a" : "rgba(255,255,255,0.75)";
+      g.fillText(`최고 ${b.best}`, cx + 95, 80);
+    }
     g.globalCompositeOperation = "source-over";
   }
 }
