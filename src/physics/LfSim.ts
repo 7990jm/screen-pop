@@ -145,9 +145,9 @@ const FLIP_STAND = 0.55;
 /** Stacking: how far to the side (px) a standing can below still catches a
  *  falling one, how strongly it is drawn over it, and how tilted it may
  *  land on it and still be set standing (more forgiving than the floor). */
-const STACK_CATCH = 160;
-const STACK_PULL = 0.15;
-const STACK_STAND = 0.8;
+const STACK_CATCH = 90;
+const STACK_PULL = 0.07;
+const STACK_STAND = 0.55;
 /** A flip's toss: how high it rises (px, whatever gravity is set to), and
  *  sideways speed at most (px/s), the way the hand went. */
 const FLIP_TOSS_HEIGHT = 230;
@@ -1203,10 +1203,13 @@ export class LfSim {
       if (v.y > 0) f.fell = true;
       // Upright is angle 0 (mod 2π): how far is the nearest one either way.
       const tilt = Math.atan2(Math.sin(a), Math.cos(a));
-      if (f.fell && gap < 0.04 && Math.abs(v.y) < 3) {
+      // Landing: about to touch this step (caught before it bounces off).
+      if (f.fell && v.y >= 0 && gap < 0.02 + v.y * LIQUID_STEP * 1.5) {
         if (Math.abs(tilt) < (onto ? STACK_STAND : FLIP_STAND)) {
           // Set squarely on what it landed on (centred on a can below).
-          const x = onto ? onto.body.GetPosition().x : p.x;
+          // Squared up only the last few px; off by more, it stays where it landed.
+          const ox = onto ? onto.body.GetPosition().x : p.x;
+          const x = Math.abs(ox - p.x) * UNIT < 30 ? ox : p.x;
           body.SetTransform(new b.b2Vec2(x, (ground - can.hh) / UNIT), a - tilt);
           body.SetAngularVelocity(0);
           body.SetLinearVelocity(new b.b2Vec2(onto ? 0 : v.x * 0.2, 0));
@@ -1233,7 +1236,8 @@ export class LfSim {
       // Over a can: drawn sideways to land on its middle.
       if (onto) {
         const dx = onto.body.GetPosition().x - p.x;
-        body.SetLinearVelocity(new b.b2Vec2(v.x + (dx / t - v.x) * Math.min(1, STACK_PULL + LIQUID_STEP / t), v.y));
+        // (A nudge, not a tow: only the last bit of the way.)
+        body.SetLinearVelocity(new b.b2Vec2(v.x + (dx / t - v.x) * STACK_PULL, v.y));
       }
       // Gently at first, firmly as the floor nears.
       const k = Math.min(1, FLIP_ASSIST + LIQUID_STEP / t);
