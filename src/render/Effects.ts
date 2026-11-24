@@ -33,6 +33,15 @@ export class Effects {
     this.spin = at;
   }
 
+  /** Speed lines behind a can thrown up (strength 0..1). */
+  streak(x: number, y: number, vx: number, vy: number, strength: number) {
+    const s = Math.hypot(vx, vy) || 1;
+    for (let i = 0; i < 3; i++) {
+      const off = (Math.random() - 0.5) * 50;
+      this.sparks.push({ x: x + (-vy / s) * off, y: y + (vx / s) * off, vx: -vx * 0.15, vy: -vy * 0.15, life: 0, max: 0.25, size: 3 + strength * 4, hue: 195, star: false });
+    }
+  }
+
   /** A flipped can stood up here. */
   stood(x: number, y: number) {
     this.rings.push({ x, y, age: 0 });

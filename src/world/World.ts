@@ -148,6 +148,7 @@ export class World {
   /** Spin ring and flip starbursts (docs, #flip). */
   private effects = new Effects();
   private whirl: { angle: number; w: number } | null = null;
+  private tossedAt = new Map<number, number>();
   /** Drink poured out of cans' mouths this frame, in cans. */
   private pouredNow = 0;
   private readonly ear = new WaterEar();
@@ -194,6 +195,10 @@ export class World {
           entry.fading = true;
           this.onBinned();
         }
+      }
+      else if (m.type === "tossed") {
+        // The whoosh: streaks trailing the can for a moment as it flies up.
+        this.tossedAt.set(m.id, performance.now());
       }
       else if (m.type === "stood") {
         // A flip landed standing: starburst at its foot, a knock on the floor.
@@ -899,6 +904,13 @@ export class World {
       const { can } = entry;
       const vx = this.state[o + S_VX];
       const vy = this.state[o + S_VY];
+      // Just thrown: speed streaks behind it for half a second.
+      const tossT = this.tossedAt.get(id);
+      if (tossT !== undefined) {
+        const age = (now - tossT) / 1000;
+        if (age > 0.5) this.tossedAt.delete(id);
+        else this.effects.streak(this.state[o + S_X], this.state[o + S_Y], vx, vy, 1 - age / 0.5);
+      }
       // The can in hand: how fast it is being whirled, for the spin ring.
       if (id === this.held && dt > 0) {
         const angle = this.state[o + S_ANGLE];

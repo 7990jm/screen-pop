@@ -44,6 +44,7 @@ function tick() {
   for (const id of sim.cullEscaped()) post({ type: "gone", id });
   for (const id of sim.takeDrained()) post({ type: "drained", id });
   for (const id of sim.takeStood()) post({ type: "stood", id });
+  for (const id of sim.takeTossed()) post({ type: "tossed", id });
   publish();
 
   // Nothing moving and nothing held: stop burning CPU until the next message.

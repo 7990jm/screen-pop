@@ -148,7 +148,7 @@ const FLIP_TOSS_HEIGHT = 230;
 const FLIP_TOSS_SIDE = 450;
 /** Upward hand speed at release (px/s) that counts as a toss, and how high
  *  the hardest toss goes (px). */
-const TOSS_FROM = 350;
+const TOSS_FROM = 200;
 const TOSS_MAX_HEIGHT = 520;
 type CanBody = { body: B2; fixture: B2; crush: number; swell: number; mass: number; hw: number; hh: number; flooded?: number; shownFlood?: number };
 
@@ -535,13 +535,18 @@ export class LfSim {
       can.body.SetLinearVelocity(new b.b2Vec2(v.x * keep, v.y * keep));
       can.body.SetAngularVelocity(can.body.GetAngularVelocity() * keep);
       // How the hand was moving just before letting go (px/s).
-      const n = this.trail.length;
-      const back = Math.min(4, n - 1);
-      const hvx = back > 0 ? ((this.trail[n - 1].x - this.trail[n - 1 - back].x) * UNIT) / (back * LIQUID_STEP) : 0;
-      const hvy = back > 0 ? ((this.trail[n - 1].y - this.trail[n - 1 - back].y) * UNIT) / (back * LIQUID_STEP) : 0;
+      // (The cursor's own path, not the hand that lags behind it; the
+      // fastest stretch of the last few looks, so a flick that slows just
+      // as the button comes up still counts.)
+      const f = this.flick;
+      let hvx = 0, hvy = 0;
+      for (let i = 1; i < f.length; i++) {
+        const vy = ((f[i].y - f[i - 1].y) * UNIT) / LIQUID_STEP;
+        if (vy < hvy) { hvy = vy; hvx = ((f[i].x - f[i - 1].x) * UNIT) / LIQUID_STEP; }
+      }
       const tossed = -hvy > TOSS_FROM;
       if (whirled || tossed) {
-        for (const [id, c] of this.cans) if (c === can) this.flips.set(id, { age: 0, fell: false });
+        for (const [id, c] of this.cans) if (c === can) { this.flips.set(id, { age: 0, fell: false }); this.tossed.push(id); }
         // Thrown up (or whirled): helped into an arc as a real toss, higher
         // the harder the flick, sideways the way the hand went, and turning
         // at least once on the way so it can land standing.
@@ -560,6 +565,7 @@ export class LfSim {
     can.body.SetAngularDamping(tuning.freeAngularDamping);
     this.hand = null;
     this.trail = [];
+    this.flick = [];
   }
 
   private remove(id: number) {
@@ -622,6 +628,9 @@ export class LfSim {
       h.ty += my;
       h.joint.SetTarget(new b.b2Vec2(h.tx, h.ty));
       this.trail.push({ x: h.tx, y: h.ty });
+      // Where the cursor itself was (the hand above lags it): the flick.
+      this.flick.push({ x: h.x, y: h.y });
+      if (this.flick.length > 6) this.flick.shift();
       if (this.trail.length > THROW_WINDOW) this.trail.shift();
     }
     if (this.drain !== null) this.runDrain(this.drain);
@@ -1137,12 +1146,20 @@ export class LfSim {
   }
 
   /** Cans that just landed standing from a flip (see docs, #flip). */
+  /** Cans just thrown up (for the whoosh drawn on screen). */
+  takeTossed(): number[] {
+    const ids = this.tossed;
+    this.tossed = [];
+    return ids;
+  }
+  private tossed: number[] = [];
   takeStood(): number[] {
     const ids = this.stood;
     this.stood = [];
     return ids;
   }
   private stood: number[] = [];
+  private flick: { x: number; y: number }[] = [];
   /** Cans let go spinning: helped to land upright. */
   private flips = new Map<number, { age: number; fell: boolean }>();
 

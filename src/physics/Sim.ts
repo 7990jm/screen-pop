@@ -558,6 +558,9 @@ export class Sim {
   }
 
   /** Cans the open drain has swallowed since this was last asked. */
+  takeTossed(): number[] {
+    return [];
+  }
   takeStood(): number[] {
     return [];
   }

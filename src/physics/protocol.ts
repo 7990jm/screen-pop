@@ -104,5 +104,7 @@ export type FromSim =
   | { type: "drained"; id: number }
   /** A flipped can landed standing (see docs, #flip). */
   | { type: "stood"; id: number }
+  /** A can was just thrown up into a flip. */
+  | { type: "tossed"; id: number }
   /** A copy of the simulation's readout, sent when memory is not shared. */
   | { type: "frame"; count: number; cans: Float32Array; fluid: Float32Array; fluidInfo: Float32Array };
