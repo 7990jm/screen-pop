@@ -113,7 +113,9 @@ function boxGap(dx: number, dy: number, a: number, b: number) {
  *  faster each return goes. */
 const RALLY_ID = -1;
 const RALLY_SPEED = 0.42;
-const RALLY_DEPTH = 8;
+const RALLY_DEPTH = 14;
+/** Share of the way back at which it bounces on the court. */
+const RALLY_BOUNCE_AT = 0.6;
 const RALLY_REACH = 0.55;
 const RALLY_LATE = 0.4;
 const RALLY_FASTER = 1.05;
@@ -123,7 +125,7 @@ const RALLY_MAX = 6;
  *  burst one. */
 const RALLY_FROM_SPRAY = 0.15;
 type Rally = {
-  mesh: number; brand: number; style: number; x: number; y: number; z: number; speed: number; out: boolean;
+  mesh: number; pace: number; arc: number; bounced: boolean; brand: number; style: number; x: number; y: number; z: number; speed: number; out: boolean;
   fromX: number; fromY: number; toX: number; toY: number; angle: number; spin: number; score: number;
 };
 
@@ -702,7 +704,7 @@ export class World {
     this.send({ type: "remove", id });
     const w = this.bounds.width, h = this.bounds.floor;
     this.rallies.push({
-      mesh: RALLY_ID - this.rallyIds++,
+      mesh: RALLY_ID - this.rallyIds++, pace: 1, arc: 0.2, bounced: false,
       brand: entry.can.brand, style: entry.style, x, y, z: 0, speed: RALLY_SPEED, out: true,
       fromX: x, fromY: y, toX: w * (0.35 + 0.3 * Math.random()), toY: h * (0.35 + 0.3 * Math.random()),
       angle: this.state[o + S_ANGLE], spin: (Math.random() < 0.5 ? -1 : 1) * (6 + 4 * Math.random()), score: 0,
@@ -726,15 +728,19 @@ export class World {
   /** Advance one rally; false once it is over. */
   private stepRally(r: Rally, dt: number): boolean {
     r.angle += r.spin * dt;
+    const h = this.bounds.floor;
     if (r.out) {
-      r.z += r.speed * dt;
+      // Hit away in an arc (high for a lob, flat for a smash).
+      r.z += r.speed * r.pace * dt;
       const t = Math.min(1, r.z);
       r.x = r.fromX + (r.toX - r.fromX) * t;
-      r.y = r.fromY + (r.toY - r.fromY) * t;
+      r.y = r.fromY + (r.toY - r.fromY) * t - r.arc * h * Math.sin(Math.PI * t);
       if (r.z >= 1) {
         // 깡: off the far wall, back toward anywhere on the screen.
         r.z = 1;
         r.out = false;
+        r.bounced = false;
+        r.pace = 1;
         r.fromX = r.x; r.fromY = r.y;
         const w = this.bounds.width, h = this.bounds.floor;
         r.toX = w * (0.25 + 0.5 * Math.random());
@@ -744,10 +750,23 @@ export class World {
         this.effects.stood(seen.x, seen.y);
       }
     } else {
+      // Back toward you: it drops to the court, bounces once (통), and
+      // rises to where it can be hit.
       r.z -= r.speed * dt;
-      const t = Math.min(1, Math.max(0, 1 - r.z));
-      r.x = r.fromX + (r.toX - r.fromX) * t;
-      r.y = r.fromY + (r.toY - r.fromY) * t;
+      const t = Math.max(0, 1 - r.z);
+      r.x = r.fromX + (r.toX - r.fromX) * Math.min(1, t);
+      const floorY = h * 0.97;
+      if (t < RALLY_BOUNCE_AT) {
+        const u = t / RALLY_BOUNCE_AT;
+        r.y = r.fromY + (floorY - r.fromY) * u * u;
+      } else {
+        if (!r.bounced) {
+          r.bounced = true;
+          sfx.knock(0.3, false);
+        }
+        const u = Math.min(1, (t - RALLY_BOUNCE_AT) / (1 - RALLY_BOUNCE_AT));
+        r.y = floorY + (r.toY - floorY) * Math.sin((Math.PI / 2) * u);
+      }
       if (r.z < -RALLY_LATE) {
         // Missed: it comes out through the glass and drops into the room.
         this.effects.say(`랠리 ${r.score}`, r.x, r.y - CAN_H);
@@ -773,20 +792,30 @@ export class World {
       if (!r || q.z < r.z) r = q;
     }
     if (!r) return false;
+    // The shot, by timing: early a slow high lob, right at the glass a
+    // perfect drive, late (already past it, coming at you) a fast flat smash.
+    const shot = r.z > 0.3 ? { name: "LOB", pace: 0.75, arc: 0.32 }
+      : Math.abs(r.z) < 0.08 ? { name: "PERFECT!", pace: 1.2, arc: 0.14 }
+      : r.z < 0 ? { name: "SMASH!", pace: 1.6, arc: 0.04 }
+      : { name: "", pace: 1, arc: 0.2 };
+    // Aim, by where on the can it was hit: its left side sends it right.
+    const seen = this.rallySeen(r);
+    const side = Math.max(-1, Math.min(1, (px - seen.x) / (CAN_W * Math.max(0.6, seen.s))));
+    const w = this.bounds.width;
     r.out = true;
-    r.z = Math.max(0, r.z);
     r.score++;
     r.speed *= RALLY_FASTER;
-    r.spin = -r.spin * (1 + 0.1 * Math.random());
+    r.pace = shot.pace;
+    r.arc = shot.arc;
+    r.spin = -r.spin * (1 + 0.1 * Math.random()) * shot.pace;
     r.fromX = r.x; r.fromY = r.y;
-    r.toX = this.bounds.width * (0.2 + 0.6 * Math.random());
-    r.toY = this.bounds.floor * (0.2 + 0.6 * Math.random());
-    // From the hit point the far wall is reached at depth 1, starting here.
+    r.toX = Math.max(w * 0.1, Math.min(w * 0.9, w / 2 - side * w * 0.35 + (Math.random() - 0.5) * w * 0.1));
+    r.toY = this.bounds.floor * (0.3 + 0.3 * Math.random());
     r.z = 0;
-    sfx.knock(0.75, true);
+    sfx.knock(shot.pace > 1.3 ? 1 : 0.75, true);
     buzz(HAPTIC_GENERIC);
     this.effects.stood(px, py);
-    this.effects.say(String(r.score), px, py - 60);
+    this.effects.say(shot.name ? `${shot.name} ${r.score}` : String(r.score), px, py - 60);
     return true;
   }
 
