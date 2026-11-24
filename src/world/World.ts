@@ -112,11 +112,11 @@ function boxGap(dx: number, dy: number, a: number, b: number) {
  *  be to hit it back, how far past the glass a miss is called, and how much
  *  faster each return goes. */
 const RALLY_ID = -1;
-const RALLY_SPEED = 1.1;
+const RALLY_SPEED = 0.8;
 const RALLY_DEPTH = 4;
-const RALLY_REACH = 0.3;
-const RALLY_LATE = 0.12;
-const RALLY_FASTER = 1.07;
+const RALLY_REACH = 0.55;
+const RALLY_LATE = 0.4;
+const RALLY_FASTER = 1.05;
 
 type Entry = {
   can: Can; vx: number; vy: number; pourDebt: number; fade: number; fading: boolean; jet: Jet | null; swell: number;
@@ -703,7 +703,9 @@ export class World {
   /** Where the rally can is drawn (px) and how big (1 = at the glass). */
   private rallySeen() {
     const r = this.rally!;
-    const s = 1 / (1 + RALLY_DEPTH * Math.max(0, r.z));
+    // In front of the glass (depth below 0) it keeps growing, coming at you:
+    // up to 2.6 times its size before it is missed.
+    const s = r.z >= 0 ? 1 / (1 + RALLY_DEPTH * r.z) : 1 - r.z * 4;
     const cx = this.bounds.width / 2, cy = this.bounds.floor / 2;
     return { x: cx + (r.x - cx) * s, y: cy + (r.y - cy) * s, s };
   }
@@ -723,15 +725,15 @@ export class World {
         r.out = false;
         r.fromX = r.x; r.fromY = r.y;
         const w = this.bounds.width, h = this.bounds.floor;
-        r.toX = w * (0.12 + 0.76 * Math.random());
-        r.toY = h * (0.2 + 0.6 * Math.random());
+        r.toX = w * (0.25 + 0.5 * Math.random());
+        r.toY = h * (0.3 + 0.4 * Math.random());
         const seen = this.rallySeen();
         sfx.knock(1, true);
         this.effects.stood(seen.x, seen.y);
       }
     } else {
       r.z -= r.speed * dt;
-      const t = Math.min(1, 1 - r.z);
+      const t = Math.min(1, Math.max(0, 1 - r.z));
       r.x = r.fromX + (r.toX - r.fromX) * t;
       r.y = r.fromY + (r.toY - r.fromY) * t;
       if (r.z < -RALLY_LATE) {
@@ -753,7 +755,7 @@ export class World {
     const r = this.rally;
     if (!r || r.out || r.z > RALLY_REACH) return false;
     const seen = this.rallySeen();
-    if (Math.hypot(px - seen.x, py - seen.y) > CAN_H * seen.s * 0.75) return false;
+    if (Math.hypot(px - seen.x, py - seen.y) > CAN_H * Math.max(0.6, seen.s) * 1.1) return false;
     r.out = true;
     r.z = Math.max(0, r.z);
     r.score++;
