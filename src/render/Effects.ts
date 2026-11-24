@@ -54,6 +54,14 @@ export class Effects {
   }
   private words: { text: string; x: number; y: number; age: number }[] = [];
 
+  /** A rally can striking the far wall: a cyan shockwave and white rays,
+   *  sized to how far away it is (`size` 1 at the glass). Unlike a flip's
+   *  gold starburst. */
+  clang(x: number, y: number, size: number) {
+    this.shocks.push({ x, y, age: 0, size: Math.max(0.15, size) });
+  }
+  private shocks: { x: number; y: number; age: number; size: number }[] = [];
+
   /** A flipped can stood up here. */
   stood(x: number, y: number) {
     this.rings.push({ x, y, age: 0 });
@@ -124,6 +132,30 @@ export class Effects {
       g.stroke();
     }
     this.rings = this.rings.filter((r) => r.age < 0.5);
+    for (const k of this.shocks) {
+      k.age += dt;
+      const t = k.age / 0.45;
+      const a = Math.max(0, 1 - t);
+      const R = (40 + 260 * t) * k.size * 2.2;
+      for (let i = 0; i < 2; i++) {
+        g.strokeStyle = `hsla(${185 + i * 20},100%,${70 - i * 10}%,${a * (1 - i * 0.4)})`;
+        g.lineWidth = (5 - i * 2) * a + 1;
+        g.beginPath();
+        g.arc(k.x, k.y, R * (1 - i * 0.35), 0, Math.PI * 2);
+        g.stroke();
+      }
+      g.strokeStyle = `rgba(255,255,255,${a})`;
+      g.lineWidth = 2;
+      for (let i = 0; i < 12; i++) {
+        const ang = (i / 12) * Math.PI * 2 + k.size;
+        const r0 = R * 0.35, r1 = R * (0.55 + 0.25 * (i % 2));
+        g.beginPath();
+        g.moveTo(k.x + Math.cos(ang) * r0, k.y + Math.sin(ang) * r0);
+        g.lineTo(k.x + Math.cos(ang) * r1, k.y + Math.sin(ang) * r1);
+        g.stroke();
+      }
+    }
+    this.shocks = this.shocks.filter((k) => k.age < 0.45);
     for (const p of this.sparks) {
       p.life += dt;
       p.x += p.vx * dt;

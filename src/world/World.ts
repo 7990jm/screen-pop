@@ -753,7 +753,7 @@ export class World {
         r.toY = h * (0.3 + 0.4 * Math.random());
         const seen = this.rallySeen(r);
         sfx.knock(1, true);
-        this.effects.stood(seen.x, seen.y);
+        this.effects.clang(seen.x, seen.y, seen.s * 6);
       }
     } else {
       // Back toward you like a shuttlecock: up in a high arc, then
