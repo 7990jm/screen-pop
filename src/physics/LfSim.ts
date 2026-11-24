@@ -146,6 +146,10 @@ const FLIP_STAND = 0.55;
  *  sideways speed at most (px/s), the way the hand went. */
 const FLIP_TOSS_HEIGHT = 230;
 const FLIP_TOSS_SIDE = 450;
+/** Upward hand speed at release (px/s) that counts as a toss, and how high
+ *  the hardest toss goes (px). */
+const TOSS_FROM = 350;
+const TOSS_MAX_HEIGHT = 520;
 type CanBody = { body: B2; fixture: B2; crush: number; swell: number; mass: number; hw: number; hh: number; flooded?: number; shownFlood?: number };
 
 let b: B2;
@@ -530,14 +534,26 @@ export class LfSim {
       const keep = THROW_KEEP_MIN + (THROW_KEEP_MAX - THROW_KEEP_MIN) * power;
       can.body.SetLinearVelocity(new b.b2Vec2(v.x * keep, v.y * keep));
       can.body.SetAngularVelocity(can.body.GetAngularVelocity() * keep);
-      if (whirled) {
+      // How the hand was moving just before letting go (px/s).
+      const n = this.trail.length;
+      const back = Math.min(4, n - 1);
+      const hvx = back > 0 ? ((this.trail[n - 1].x - this.trail[n - 1 - back].x) * UNIT) / (back * LIQUID_STEP) : 0;
+      const hvy = back > 0 ? ((this.trail[n - 1].y - this.trail[n - 1 - back].y) * UNIT) / (back * LIQUID_STEP) : 0;
+      const tossed = -hvy > TOSS_FROM;
+      if (whirled || tossed) {
         for (const [id, c] of this.cans) if (c === can) this.flips.set(id, { age: 0, fell: false });
-        // Tossed up in a small arc the way the hand was going (not just
-        // dropped), still spinning as whirled.
-        const dx = from ? this.hand.tx - from.x : 0;
-        const side = Math.max(-1, Math.min(1, (dx * UNIT) / 200));
-        can.body.SetLinearVelocity(new b.b2Vec2((FLIP_TOSS_SIDE * side) / UNIT, -Math.sqrt(2 * Math.max(1000, this.gravity.y) * FLIP_TOSS_HEIGHT) / UNIT));
-        can.body.SetAngularVelocity(spin);
+        // Thrown up (or whirled): helped into an arc as a real toss, higher
+        // the harder the flick, sideways the way the hand went, and turning
+        // at least once on the way so it can land standing.
+        const g = Math.max(1000, this.gravity.y);
+        const high = whirled && !tossed ? FLIP_TOSS_HEIGHT : Math.min(TOSS_MAX_HEIGHT, FLIP_TOSS_HEIGHT + (-hvy - TOSS_FROM) * 0.25);
+        const up = Math.sqrt(2 * g * high);
+        const side = Math.max(-FLIP_TOSS_SIDE, Math.min(FLIP_TOSS_SIDE, hvx * 0.35));
+        can.body.SetLinearVelocity(new b.b2Vec2(side / UNIT, -up / UNIT));
+        const air = (2 * up) / g;
+        const once = (2 * Math.PI) / air;
+        const dir = Math.sign(spin) || Math.sign(hvx) || 1;
+        can.body.SetAngularVelocity(Math.abs(spin) > once ? spin : dir * once);
       }
     }
     this.world.DestroyJoint(joint);

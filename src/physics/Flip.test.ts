@@ -53,3 +53,19 @@ it("a can whirled and let go lands standing, most times", () => {
   const ok = runs.filter((r) => r.stood && r.tilt < 0.05).length;
   expect(ok).toBeGreaterThanOrEqual(5);
 });
+
+it("a can flicked upward without whirling is tossed in an arc, not dropped", () => {
+  const { sim, s } = make();
+  sim.handle({ type: "spawn", id: 1, x: 900, y: 800, vx: 0, vy: 0, angle: 0, spin: 0, mass: 0.05 });
+  sim.handle({ type: "grab", id: 1, localX: 0, localY: 0, x: 900, y: 800 });
+  for (let i = 0; i < 30; i++) { sim.step(); sim.step(); }
+  // A short upward flick, then let go.
+  for (let i = 0; i < 8; i++) { sim.handle({ type: "drag", x: 900, y: 800 - i * 25 }); sim.step(); sim.step(); }
+  sim.handle({ type: "release" });
+  sim.publish();
+  const y0 = s[S_Y];
+  let top = y0;
+  for (let i = 0; i < 120; i++) { sim.step(); sim.publish(); top = Math.min(top, s[S_Y]); }
+  console.log(`toss: rose ${(y0 - top).toFixed(0)} px`);
+  expect(y0 - top).toBeGreaterThan(150);
+});
