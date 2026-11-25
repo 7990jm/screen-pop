@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { BRANDS, CanMesh, type Look } from "./CanMesh";
+import { BRANDS, CanMesh, customLabel, type Look } from "./CanMesh";
 import { Liquid } from "./Liquid";
 
 /** Transparent, pixel-for-pixel orthographic view of the flat world. */
@@ -51,6 +51,11 @@ export class Renderer {
       this.scene.add(can.group);
     }
     can.update(x, y, angle, vx, vy, dt, this.height, look);
+  }
+
+  /** Put the user's picture on every can (or take it off). */
+  relabel() {
+    for (const can of this.cans.values()) can.relabel(customLabel());
   }
 
   /** Drop meshes whose can no longer exists. */

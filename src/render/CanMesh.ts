@@ -404,6 +404,41 @@ function labelTexture(brand: Brand) {
   return texture;
 }
 
+/** The user's own picture as the can's print: the same picture on the front
+ *  and the back half of the wall, each half filled edge to edge (cropped to
+ *  the wall's proportions, CUSTOM_ASPECT wide to 1 tall). */
+export const CUSTOM_ASPECT = (Math.PI * RADIUS) / (WALL_TO - WALL_FROM);
+let custom: THREE.CanvasTexture | null = null;
+export function customLabel() {
+  return custom;
+}
+export async function setCustomLabel(dataUrl: string) {
+  if (!dataUrl) { custom = null; return; }
+  const img = new Image();
+  img.src = dataUrl;
+  await img.decode();
+  const w = 1024, h = 1024;
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#cfd4d6";
+  g.fillRect(0, 0, w, h);
+  const top = h * (1 - WALL_V1);
+  const tall = h * (WALL_V1 - WALL_V0);
+  // Crop the picture to the wall's shape, centred.
+  let sw = img.width, sh = img.height;
+  if (sw / sh > CUSTOM_ASPECT) sw = sh * CUSTOM_ASPECT;
+  else sh = sw / CUSTOM_ASPECT;
+  const sx = (img.width - sw) / 2, sy = (img.height - sh) / 2;
+  for (let side = 0; side < 2; side++) g.drawImage(img, sx, sy, sw, sh, side * (w / 2), top, w / 2, tall);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = THREE.RepeatWrapping;
+  t.anisotropy = 8;
+  custom = t;
+}
+
 function materialFor(brand: Brand) {
   let material = materials.get(brand.name);
   if (!material) {
@@ -442,12 +477,21 @@ export class CanMesh {
 
   constructor(brand: Brand, private readonly style: number) {
     this.material = materialFor(brand).clone();
+    this.ownMap = this.material.map;
+    if (custom) this.material.map = custom;
     this.mesh = new THREE.Mesh(geometry, this.material);
     this.mesh.morphTargetInfluences = new Array(2 + CRUSH_STYLES.length).fill(0);
     this.mouth.visible = false;
     this.mesh.add(this.tab, this.mouth);
     this.mesh.rotation.y = this.spin;
     this.group.add(this.mesh);
+  }
+
+  private readonly ownMap: THREE.Texture | null;
+  /** Print the user's picture, or the can's own brand again (null). */
+  relabel(map: THREE.Texture | null) {
+    this.material.map = map ?? this.ownMap;
+    this.material.needsUpdate = true;
   }
 
   /** Pose from the physics state, in y-down screen pixels. */

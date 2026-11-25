@@ -13,6 +13,7 @@ import type { LiquidEngine } from "./gpu/MpmFluid";
 import { PoolFluid } from "./gpu/PoolFluid";
 import { BRANDS } from "./render/CanMesh";
 import { World, type Rect } from "./world/World";
+import { setCustomLabel } from "./render/CanMesh";
 
 /** This overlay's display: where it sits on the desktop, whether it is the
  *  main one, and its usable area (below the menu bar, above the Dock). */
@@ -29,7 +30,7 @@ const SLAP_FROM = [Infinity, 2.0, 1.4, 0.9, 0.4, 0.12];
 const SLAP_LABEL = ["끔", "1 (아주 세게 쳐야)", "2", "3 (기본)", "4", "5 (타자만 쳐도)"];
 /** How much harder (g) each extra can costs, up to the cap. */
 const SLAP_PER_CAN = 0.3;
-const SLAP_MAX_CANS = 5;
+const SLAP_MAX_CANS = 1;
 /** Slaps harder than this drop some pre-shaken cans. */
 const SLAP_FIZZY_FROM = 1.2;
 
@@ -390,6 +391,7 @@ async function boot() {
   });
 
   // --- preferences ----------------------------------------------------------
+  let shownImage = "";
   watch(() => {
     if (settings.fluidEngine !== engineAtStart) {
       engineAtStart = settings.fluidEngine;
@@ -398,6 +400,11 @@ async function boot() {
     }
     void invoke("set_shake_summon", { enabled: settings.shakeSummon });
     applyGravity();
+    // The user's own picture on the cans, when it changes.
+    if (settings.canImage !== shownImage) {
+      shownImage = settings.canImage;
+      void setCustomLabel(shownImage).then(() => world.relabel());
+    }
     applyLedges();
     showSlap();
   });

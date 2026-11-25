@@ -763,11 +763,10 @@ export class World {
       r.x = r.fromX + (r.toX - r.fromX) * Math.min(1, t);
       r.y = r.fromY + (r.toY - r.fromY) * t - RALLY_HIGH * h * Math.sin(Math.PI * Math.min(1, t));
       if (r.z < -RALLY_LATE) {
-        // Missed: it comes out through the glass and drops into the room.
         this.effects.say(this.newBest ? `NEW BEST ${this.combo}!` : `MISS`, r.x, r.y - CAN_H);
         this.combo = 0;
         this.newBest = false;
-        this.spawn(r.x, r.y, (Math.random() - 0.5) * 300, 300);
+        // Missed: it is gone (no new can drops in).
         return false;
       }
     }
@@ -776,6 +775,12 @@ export class World {
       swell: 0, crush: 0, scale: seen.s, open: true,
     });
     return true;
+  }
+
+  /** The user's can picture changed: reprint every can. */
+  relabel() {
+    this.renderer.relabel();
+    this.dirty = true;
   }
 
   /** A click on the can coming back hits it away again. True if it did. */

@@ -47,6 +47,40 @@ function slider(key: Amount, label: string, min: number, max: number, step: numb
   return row(label, hint, el("span", {}, input, out));
 }
 
+/** The user's own picture for the cans. Any image works; it is cropped to
+ *  the can wall (about 0.73 wide to 1 tall, e.g. 1024 x 1400 px) and kept
+ *  small (JPEG, at most that size). */
+function canPicture() {
+  const file = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp" });
+  const clear = el("button", { type: "button", textContent: "기본으로" });
+  const preview = el("img", {});
+  Object.assign(preview.style, { width: "36px", height: "50px", objectFit: "cover", borderRadius: "4px", verticalAlign: "middle" });
+  file.addEventListener("change", async () => {
+    const f = file.files?.[0];
+    if (!f) return;
+    const img = new Image();
+    img.src = URL.createObjectURL(f);
+    await img.decode();
+    const W = 1024, H = 1400;
+    let sw = img.width, sh = img.height;
+    if (sw / sh > W / H) sw = sh * (W / H);
+    else sh = sw * (H / W);
+    const scale = Math.min(1, W / sw);
+    const c = document.createElement("canvas");
+    c.width = Math.round(sw * scale);
+    c.height = Math.round(sh * scale);
+    c.getContext("2d")!.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(img.src);
+    update({ canImage: c.toDataURL("image/jpeg", 0.88) });
+  });
+  clear.addEventListener("click", () => update({ canImage: "" }));
+  refreshers.push(() => {
+    preview.src = settings.canImage;
+    preview.style.display = settings.canImage ? "" : "none";
+  });
+  return row("캔 이미지", "내 그림을 캔에 입힙니다. 권장 1024×1400px(세로형, 약 3:4), 중요한 부분은 가운데에", el("span", {}, preview, file, clear));
+}
+
 const times = (v: number) => `${v.toFixed(1)}×`;
 const percent = (v: number) => `${Math.round(v * 100)}%`;
 
@@ -191,6 +225,7 @@ app.append(
   slider("burstPower", "터질 때 날아가는 힘", 0.3, 2.5, 0.1, times),
   toggle("windowLedges", "창 위에 쌓이기", "창 모드로 떠 있는 창의 윗변에 캔과 음료가 얹힙니다"),
   slider("maxCans", "최대 캔 수", 20, 400, 10, (v) => `${v}개`, "넘으면 오래된 캔부터 사라집니다"),
+  canPicture(),
 
   el("h2", {}, "음료"),
   row("음료 모습", "바로 바뀝니다", look),

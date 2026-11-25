@@ -45,6 +45,8 @@ export type Settings = {
   engineDefault: number;
   /** Oldest cans are cleared away beyond this many. */
   maxCans: number;
+  /** The user's own picture printed on every can (a JPEG data URL), or "". */
+  canImage: string;
   /** Key combination per action, e.g. "Control+Alt+KeyE"; empty for none. */
   shortcuts: Record<Action, string>;
 };
@@ -67,6 +69,7 @@ export const DEFAULTS: Settings = {
   liquidLook: "cloudy",
   engineDefault: 6,
   maxCans: 200,
+  canImage: "",
   shortcuts: {
     summon: "Control+Alt+KeyE",
     fizzy: "Control+Alt+KeyR",
