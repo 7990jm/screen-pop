@@ -100,6 +100,14 @@ it("a can tossed up from 60 px aside of a standing can lands on top of it (a tow
   for (let i = 0; i < MAX_CANS; i++) at[s[i * STRIDE + S_ID]] = [s[i * STRIDE + 1], s[i * STRIDE + S_Y]];
   console.log(`stack: tossed can at ${at[1].map((v) => v.toFixed(0))}, standing can at ${at[2].map((v) => v.toFixed(0))}`);
   expect(at[1][1]).toBeLessThan(at[2][1] - CAN_H * 0.8);
+  // Knocked: the tower holds together.
+  sim.handle({ type: "kick", id: 2, vx: 500, vy: 0, spin: 0 });
+  for (let i = 0; i < 60 * 3; i++) sim.step();
+  sim.publish();
+  const after: Record<number, number[]> = {};
+  for (let i = 0; i < MAX_CANS; i++) after[s[i * STRIDE + S_ID]] = [s[i * STRIDE + 1], s[i * STRIDE + S_Y]];
+  console.log(`knocked: top at ${after[1].map((v) => v.toFixed(0))}, bottom at ${after[2].map((v) => v.toFixed(0))}`);
+  expect(after[1][1]).toBeLessThan(after[2][1] - CAN_H * 0.8);
 });
 
 it("a can landing well to the side of a standing can is not dragged onto it", () => {

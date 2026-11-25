@@ -126,7 +126,7 @@ const BEST_KEY = "screenpop.rallyBest";
  *  burst one. */
 const RALLY_FROM_SPRAY = 0.15;
 type Rally = {
-  mesh: number; pace: number; arc: number; bounced: boolean; brand: number; style: number; x: number; y: number; z: number; speed: number; out: boolean;
+  mesh: number; z0: number; pace: number; arc: number; bounced: boolean; brand: number; style: number; x: number; y: number; z: number; speed: number; out: boolean;
   fromX: number; fromY: number; toX: number; toY: number; angle: number; spin: number; score: number;
 };
 
@@ -716,7 +716,7 @@ export class World {
     this.send({ type: "remove", id });
     const w = this.bounds.width, h = this.bounds.floor;
     this.rallies.push({
-      mesh: RALLY_ID - this.rallyIds++, pace: 1, arc: 0.2, bounced: false,
+      mesh: RALLY_ID - this.rallyIds++, pace: 1, arc: 0.2, bounced: false, z0: 0,
       brand: entry.can.brand, style: entry.style, x, y, z: 0, speed: RALLY_SPEED, out: true,
       fromX: x, fromY: y, toX: w * (0.35 + 0.3 * Math.random()), toY: h * (0.35 + 0.3 * Math.random()),
       angle: this.state[o + S_ANGLE], spin: (Math.random() < 0.5 ? -1 : 1) * (6 + 4 * Math.random()), score: 0,
@@ -745,7 +745,9 @@ export class World {
     if (r.out) {
       // Hit away in an arc (high for a lob, flat for a smash).
       r.z += r.speed * r.pace * dt;
-      const t = Math.min(1, r.z);
+      // Share of the way from where it was hit (z0, maybe in front of the
+      // glass) to the far wall, so it flies on from that very spot.
+      const t = Math.min(1, Math.max(0, (r.z - r.z0) / (1 - r.z0)));
       r.x = r.fromX + (r.toX - r.fromX) * t;
       r.y = r.fromY + (r.toY - r.fromY) * t - r.arc * h * Math.sin(Math.PI * t);
       if (r.z >= 1) {
@@ -778,6 +780,8 @@ export class World {
       }
     }
     const seen = this.rallySeen(r);
+    // Where a click hits it: grey while still too far, green once in reach.
+    if (!r.out) this.effects.reach(seen.x, seen.y, CAN_H * Math.max(0.6, seen.s) * 1.1, r.z <= RALLY_REACH);
     this.renderer.place(r.mesh, r.brand, r.style, seen.x, seen.y, r.angle, 0, 0, dt, {
       swell: 0, crush: 0, scale: seen.s, open: true,
     });
@@ -825,9 +829,9 @@ export class World {
     r.arc = shot.arc;
     r.spin = -r.spin * (1 + 0.1 * Math.random()) * shot.pace;
     r.fromX = r.x; r.fromY = r.y;
+    r.z0 = r.z;
     r.toX = Math.max(w * 0.1, Math.min(w * 0.9, w / 2 - side * w * 0.35 + (Math.random() - 0.5) * w * 0.1));
     r.toY = this.bounds.floor * (0.3 + 0.3 * Math.random());
-    r.z = 0;
     sfx.knock(shot.pace > 1.3 ? 1 : 0.75, true);
     buzz(HAPTIC_GENERIC);
     this.effects.stood(px, py);
@@ -1196,6 +1200,7 @@ export class World {
       for (const r of this.rallies) alive.add(r.mesh);
       lively = true;
     }
+    this.effects.commitReach();
     this.renderer.prune(alive);
 
     // Chain reaction: a can flying hard into a swollen one sets it off too.

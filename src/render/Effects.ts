@@ -42,6 +42,19 @@ export class Effects {
     }
   }
 
+  /** The ring a rally can may be clicked inside, this frame (green when it
+   *  can be hit now). */
+  reach(x: number, y: number, r: number, live: boolean) {
+    this.reaches.push({ x, y, r, live });
+  }
+  private reaches: { x: number; y: number; r: number; live: boolean }[] = [];
+  private drawnReaches: { x: number; y: number; r: number; live: boolean }[] = [];
+  /** The world finished a frame: show the rings it gave (none clears them). */
+  commitReach() {
+    this.drawnReaches = this.reaches;
+    this.reaches = [];
+  }
+
   /** The rally scoreboard (null hides it). */
   score(s: { now: number; best: number; hot: boolean } | null) {
     this.board = s;
@@ -78,6 +91,22 @@ export class Effects {
     this.last = now;
     const g = this.g;
     g.clearRect(0, 0, innerWidth, innerHeight);
+    // Reach rings (kept from the last frame the world drew, as it may not
+    // draw every frame).
+    for (const q of this.drawnReaches) {
+      const pulse = q.live ? 0.75 + 0.25 * Math.sin(now / 90) : 1;
+      g.lineWidth = q.live ? 4 : 2;
+      g.setLineDash(q.live ? [] : [8, 8]);
+      g.strokeStyle = q.live ? `rgba(120,255,140,${0.9 * pulse})` : "rgba(220,225,230,0.45)";
+      g.beginPath();
+      g.arc(q.x, q.y, q.r, 0, Math.PI * 2);
+      g.stroke();
+      if (q.live) {
+        g.fillStyle = "rgba(120,255,140,0.08)";
+        g.fill();
+      }
+    }
+    g.setLineDash([]);
     g.globalCompositeOperation = "lighter";
     const s = this.spin;
     if (s) {

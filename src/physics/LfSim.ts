@@ -383,6 +383,7 @@ export class LfSim {
         const can = this.cans.get(m.id);
         if (!can) break;
         this.letGo();
+        this.unweld(can);
         // The engine's own mouse joint: a spring from the cursor to the
         // point of the can that was taken hold of.
         const at = can.body.GetWorldPoint(new b.b2Vec2(m.localX / UNIT, m.localY / UNIT));
@@ -580,6 +581,7 @@ export class LfSim {
   private remove(id: number) {
     const can = this.cans.get(id);
     if (!can) return;
+    this.unweld(can);
     if (this.hand?.can === can) this.letGo();
     this.byBody.delete(b.getPointer(can.body));
     this.world.DestroyBody(can.body);
@@ -1172,6 +1174,24 @@ export class LfSim {
   /** Cans let go spinning: helped to land upright. */
   private flips = new Map<number, { age: number; fell: boolean }>();
 
+  /** Stacked pairs, joined at the seam between them. */
+  private welds: { a: CanBody; b: CanBody; joint: B2 }[] = [];
+  private weld(lower: CanBody, upper: CanBody) {
+    const def = new b.b2WeldJointDef();
+    const seam = lower.body.GetWorldPoint(new b.b2Vec2(0, -lower.hh / UNIT));
+    def.Initialize(lower.body, upper.body, seam);
+    def.stiffness = 0;
+    this.welds.push({ a: lower, b: upper, joint: this.world.CreateJoint(def) });
+  }
+  /** Undo every stack join a can is part of. */
+  private unweld(can: CanBody) {
+    this.welds = this.welds.filter((w) => {
+      if (w.a !== can && w.b !== can) return true;
+      this.world.DestroyJoint(w.joint);
+      return false;
+    });
+  }
+
   /** Flip assist. While a spun can falls, its spin is eased so that it is
    *  upright (the nearest upright ahead in the way it turns) just as it
    *  reaches the floor; landing within FLIP_STAND of upright, it is set
@@ -1213,7 +1233,13 @@ export class LfSim {
           body.SetTransform(new b.b2Vec2(x, (ground - can.hh) / UNIT), a - tilt);
           body.SetAngularVelocity(0);
           body.SetLinearVelocity(new b.b2Vec2(onto ? 0 : v.x * 0.2, 0));
-          if (onto) { onto.body.SetLinearVelocity(new b.b2Vec2(0, 0)); onto.body.SetAngularVelocity(0); }
+          if (onto) {
+            onto.body.SetLinearVelocity(new b.b2Vec2(0, 0));
+            onto.body.SetAngularVelocity(0);
+            // Stacked: held to the can below so knocks do not topple the tower
+            // (let go again when either is picked up).
+            this.weld(onto, can);
+          }
           this.stood.push(id);
         }
         this.flips.delete(id);
