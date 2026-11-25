@@ -117,7 +117,7 @@ const RALLY_DEPTH = 14;
 /** How high (share of the screen) it arcs on its way back. */
 const RALLY_HIGH = 0.3;
 const RALLY_REACH = 0.55;
-const RALLY_LATE = 0.4;
+const RALLY_LATE = 0.115;
 const RALLY_FASTER = 1.05;
 /** How many burst cans may rally at once. */
 const RALLY_MAX = 6;
@@ -733,7 +733,9 @@ export class World {
   private rallySeen(r: Rally) {
     // In front of the glass (depth below 0) it keeps growing, coming at you:
     // up to 2.6 times its size before it is missed.
-    const s = r.z >= 0 ? 1 / (1 + RALLY_DEPTH * r.z) : 1 - r.z * 4;
+    // Past it, growing on at the same rate it reached the glass (no sudden
+    // slowing as it crosses), up to about 2.6x before it is missed.
+    const s = r.z >= 0 ? 1 / (1 + RALLY_DEPTH * r.z) : 1 - r.z * RALLY_DEPTH;
     const cx = this.bounds.width / 2, cy = this.bounds.floor / 2;
     return { x: cx + (r.x - cx) * s, y: cy + (r.y - cy) * s, s };
   }
@@ -769,7 +771,8 @@ export class World {
       // dropping toward where it can be hit (no bounce).
       r.z -= r.speed * dt;
       const t = Math.max(0, 1 - r.z);
-      r.x = r.fromX + (r.toX - r.fromX) * Math.min(1, t);
+      // (Keeps drifting the same way past the glass rather than stopping.)
+      r.x = r.fromX + (r.toX - r.fromX) * t;
       r.y = r.fromY + (r.toY - r.fromY) * t - RALLY_HIGH * h * Math.sin(Math.PI * Math.min(1, t));
       if (r.z < -RALLY_LATE) {
         this.effects.say(this.newBest ? `NEW BEST ${this.combo}!` : `MISS`, r.x, r.y - CAN_H);

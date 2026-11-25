@@ -95,14 +95,14 @@ export class Effects {
     // draw every frame).
     for (const q of this.drawnReaches) {
       const pulse = q.live ? 0.75 + 0.25 * Math.sin(now / 90) : 1;
-      g.lineWidth = q.live ? 4 : 2;
+      g.lineWidth = q.live ? 3 : 1.5;
       g.setLineDash(q.live ? [] : [8, 8]);
-      g.strokeStyle = q.live ? `rgba(120,255,140,${0.9 * pulse})` : "rgba(220,225,230,0.45)";
+      g.strokeStyle = q.live ? `rgba(120,255,140,${0.4 * pulse})` : "rgba(220,225,230,0.18)";
       g.beginPath();
       g.arc(q.x, q.y, q.r, 0, Math.PI * 2);
       g.stroke();
       if (q.live) {
-        g.fillStyle = "rgba(120,255,140,0.08)";
+        g.fillStyle = "rgba(120,255,140,0.03)";
         g.fill();
       }
     }
