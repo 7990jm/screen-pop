@@ -187,6 +187,9 @@ export class World {
   ledgesLocked = false;
   /** Called when a crushed can is thrown away off the top of the screen. */
   onBinned: () => void = () => {};
+  /** Things the first-run tutorial waits for: "spawn", "throw", "stood",
+   *  "rally", "hit". */
+  onTutorial: (what: string) => void = () => {};
   /** Extra interactive rectangles that are not cans (debug panel). */
   extraRegions: () => Rect[] = () => [];
 
@@ -233,6 +236,7 @@ export class World {
           this.effects.stood(this.state[o + S_X], this.state[o + S_Y] + CAN_H / 2);
           sfx.knock(0.7, false);
           buzz(HAPTIC_ALIGNMENT);
+          this.onTutorial("stood");
         }
       }
       else if (m.type === "frame") {
@@ -298,6 +302,7 @@ export class World {
       if (this.cans.size >= MAX_CANS) return;
     }
     bump("summoned");
+    this.onTutorial("spawn");
     const id = this.nextId++;
     this.cans.set(id, { can: new Can(Math.floor(Math.random() * BRANDS.length), pressure), vx, vy, pourDebt: 0, fade: 1, fading: false, jet: null, swell: 0,
       style,
@@ -598,6 +603,7 @@ export class World {
     // Letting go of a crushed can while flicking it upward throws it away.
     const entry = this.held === null ? undefined : this.cans.get(this.held);
     if (entry && entry.can.crushed >= THROW_AWAY_CRUSH && entry.vy < -TOSS_SPEED) entry.tossed = true;
+    if (entry && Math.hypot(entry.vx, entry.vy) > 600) this.onTutorial("throw");
     this.held = null;
     this.send({ type: "release" });
   }
@@ -720,6 +726,7 @@ export class World {
     buzz(HAPTIC_GENERIC);
     setTimeout(() => buzz(HAPTIC_GENERIC), 60);
     this.dirty = true;
+    this.onTutorial("rally");
   }
 
   /** Where the rally can is drawn (px) and how big (1 = at the glass). */
@@ -825,6 +832,7 @@ export class World {
     buzz(HAPTIC_GENERIC);
     this.effects.stood(px, py);
     this.effects.say(shot.name ? `${shot.name} ${r.score}` : String(r.score), px, py - 60);
+    this.onTutorial("hit");
     return true;
   }
 

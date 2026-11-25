@@ -226,6 +226,11 @@ app.append(
   toggle("windowLedges", "창 위에 쌓이기", "창 모드로 떠 있는 창의 윗변에 캔과 음료가 얹힙니다"),
   slider("maxCans", "최대 캔 수", 20, 400, 10, (v) => `${v}개`, "넘으면 오래된 캔부터 사라집니다"),
   canPicture(),
+  row("튜토리얼", "처음 켰을 때 나온 기능 튜토리얼을 다시 해 봅니다", (() => {
+    const b = el("button", { type: "button", textContent: "튜토리얼 다시 하기" });
+    b.addEventListener("click", () => void import("@tauri-apps/api/event").then(({ emit }) => emit("tutorial")));
+    return b;
+  })()),
 
   el("h2", {}, "음료"),
   row("음료 모습", "바로 바뀝니다", look),

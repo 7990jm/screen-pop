@@ -68,6 +68,7 @@ addEventListener("unhandledrejection", (e) => void invoke("diag", { msg: `JS rej
 const canvas = document.getElementById("stage") as HTMLCanvasElement;
 const hud = document.getElementById("hud") as HTMLDivElement;
 const guide = document.getElementById("guide") as HTMLDivElement;
+const tutorial = document.getElementById("tutorial") as HTMLDivElement;
 const drain = document.getElementById("drain") as HTMLDivElement;
 const stopper = document.getElementById("stopper") as HTMLDivElement;
 const vortex = document.getElementById("vortex") as HTMLDivElement;
@@ -103,7 +104,7 @@ async function boot() {
   }
   void invoke("diag", { msg: `liquid engine: ${world.engine}${wanted !== "cpu" && world.engine === "cpu" ? " (GPU not available here)" : ""}` });
   let engineAtStart = settings.fluidEngine;
-  world.extraRegions = () => [...hudRect(), ...rectOf(guide), ...rectOf(stopper)];
+  world.extraRegions = () => [...hudRect(), ...rectOf(guide), ...rectOf(tutorial), ...rectOf(stopper)];
   attachPointer(canvas, world);
   const LOOKS = { drink: 0, water: 1, glass: 2, cloudy: 3 } as const;
   let lookOverride: string | null = null;
@@ -130,8 +131,47 @@ async function boot() {
     localStorage.setItem("screenpop.guideSeen", "1");
     showGuide(false);
   });
-  // One guide is enough: only the main display shows it.
-  showGuide(layout.primary && localStorage.getItem("screenpop.guideSeen") === null);
+  // --- first-run tutorial (docs, #tutorial) --------------------------------
+  // Shown once, the first time the app runs; finishing or skipping it is
+  // remembered on this computer, so it never comes back by itself. The
+  // settings window's "tutorial again" button starts it over.
+  const TUT_DONE = "screenpop.tutorialDone";
+  const steps: { wait: string; title: string; text: string }[] = [
+    { wait: "spawn", title: "캔 부르기", text: "커서를 좌우로 빠르게 흔들어 보세요. (단축키 ⌃⌥E, 또는 맥북을 톡 쳐도 돼요)" },
+    { wait: "throw", title: "잡아서 던지기", text: "캔을 클릭한 채 끌다가 휙 놓아 보세요." },
+    { wait: "stood", title: "던져 세우기", text: "캔을 잡고 동그랗게 휙휙 돌리다가 놓아 보세요. 똑바로 서면 성공! 선 캔 위에 올려 탑도 쌓을 수 있어요." },
+    { wait: "rally", title: "흔들어서 따기", text: "캔을 잡고 세게 흔들어 빨갛게 부풀린 뒤, 캔 위에서 두 손가락으로 탭해 따 보세요. 캔이 화면 안쪽으로 날아가요!" },
+    { wait: "hit", title: "배드민턴", text: "날아갔던 캔이 다시 다가오면 클릭해서 받아치세요. 칠 때마다 빨라지고, 점수판에 연속 횟수와 최고 기록이 떠요." },
+  ];
+  let step = -1;
+  const showStep = () => {
+    if (step >= steps.length) {
+      localStorage.setItem(TUT_DONE, "1");
+      tutorial.hidden = true;
+      world.invalidate();
+      return;
+    }
+    const s = steps[step];
+    document.getElementById("tut-step")!.textContent = `튜토리얼 ${step + 1} / ${steps.length}`;
+    document.getElementById("tut-title")!.textContent = s.title;
+    document.getElementById("tut-text")!.textContent = s.text;
+    document.getElementById("tut-next")!.textContent = step === steps.length - 1 ? "마치기" : "건너뛰기";
+    tutorial.hidden = false;
+    world.invalidate();
+  };
+  const startTutorial = () => { step = 0; showStep(); };
+  world.onTutorial = (what) => {
+    if (step < 0 || step >= steps.length || steps[step].wait !== what) return;
+    const text = document.getElementById("tut-text")!;
+    text.innerHTML = `<span class="done">좋아요!</span> ${text.textContent}`;
+    const was = step;
+    setTimeout(() => { if (step === was) { step++; showStep(); } }, 1200);
+  };
+  document.getElementById("tut-next")!.addEventListener("click", () => { step++; showStep(); });
+  document.getElementById("tut-end")!.addEventListener("click", () => { step = steps.length; showStep(); });
+  void listen("tutorial", () => layout.primary && startTutorial());
+  // Only the main display shows it, only the first time.
+  if (layout.primary && localStorage.getItem(TUT_DONE) === null) startTutorial();
   void listen("guide", () => layout.primary && showGuide(guide.hidden !== false));
   void listen("toggle-hud", () => {
     hud.hidden = !hud.hidden;
