@@ -4,20 +4,33 @@ import { CAN_SCALE, DESIGN_H, DESIGN_W, SWOLLEN_WIDTH } from "../physics/protoco
 /** How a can should look this frame, beyond where it is. */
 export type Look = { swell: number; crush: number; scale: number; open: boolean };
 
-export type Brand = { name: string; body: string; accent: string; text: string; drink: number };
+export type Brand = {
+  name: string;
+  /** The tagline under the name. */
+  line: string;
+  /** Ink the wall is printed in. */
+  body: string;
+  /** Colour of the metallic foil: the emblem, the rules and the name. */
+  foil: string;
+  /** Ink of the small print. */
+  text: string;
+  drink: number;
+};
 
-/** Fictional brands only: no real trademarks or logos. The can itself is
- *  the tall energy-drink shape with a dark, neon-accented look.
+/** Fictional brands only: no real trademarks or logos. The look is quiet and
+ *  premium: a deep matte ink over most of the wall, one thin foil emblem, the
+ *  name in wide-spaced capitals and very little else. No neon.
  *  Licensed artwork is meant to replace these later. */
 // The drinks' colours follow how reviewers describe real energy drinks poured
 // into a glass (energydrinkmania.net, opened 2026-11-18): "light, slightly
 // cloudy lime green", "almost opaque with an orange color", "cloudy light
 // blue ... almost like it's glowing". The hex values are our reading of those
-// words, not measured from anything.
+// words, not measured from anything. The cans' own inks are chosen to sit
+// with those drinks: bottle green, oxblood and porcelain.
 export const BRANDS: Brand[] = [
-  { name: "VOLT", body: "#0b0e0b", accent: "#7dff3a", text: "#7dff3a", drink: 0xc4ea5e },
-  { name: "BLAZE", body: "#160f0d", accent: "#ff5a1c", text: "#ff8a2a", drink: 0xff9a3c },
-  { name: "ARCTIC", body: "#eef4f8", accent: "#2a7bff", text: "#1d5fd6", drink: 0x8fd6ff },
+  { name: "VOLT", line: "SPARKLING ENERGY", body: "#1d3329", foil: "#d6c58f", text: "#e9e3d2", drink: 0xc4ea5e },
+  { name: "BLAZE", line: "SPARKLING ENERGY", body: "#521f1a", foil: "#e2b27c", text: "#f1e4d3", drink: 0xff9a3c },
+  { name: "ARCTIC", line: "SPARKLING ENERGY", body: "#e6e9e8", foil: "#7f93a6", text: "#24364a", drink: 0x8fd6ff },
 ];
 
 // The mesh is built at design size and scaled down when drawn.
@@ -307,101 +320,171 @@ const tabMaterial = new THREE.MeshStandardMaterial({ color: 0xd8dcde, metalness:
 const mouthGeometry = new THREE.CircleGeometry(8, 20).rotateX(-Math.PI / 2).scale(1, 1, 1.3);
 const mouthMaterial = new THREE.MeshBasicMaterial({ color: 0x050505 });
 
-/** Each brand's emblem, drawn in a 100-unit box centred on the origin.
+/** Each brand's emblem: a fine single line drawn in a 100-unit box centred
+ *  on the origin, stroked rather than filled so it reads as engraved foil.
  *  All three are original marks. */
 const EMBLEMS: Record<string, (g: CanvasRenderingContext2D) => void> = {
-  // A lightning bolt.
+  // A lightning bolt in outline.
   VOLT: (g) => {
     g.beginPath();
-    for (const [x, y] of [[12, -50], [-26, 6], [-4, 6], [-14, 50], [28, -10], [4, -10], [22, -50]]) g.lineTo(x, y);
+    for (const [x, y] of [[10, -48], [-22, 6], [-3, 6], [-12, 48], [24, -8], [4, -8], [19, -48]]) g.lineTo(x, y);
     g.closePath();
-    g.fill();
+    g.stroke();
   },
-  // A flame.
+  // A flame in outline, with a smaller flame inside it.
   BLAZE: (g) => {
     g.beginPath();
-    g.moveTo(0, -50);
-    g.bezierCurveTo(34, -18, 36, 12, 24, 32);
-    g.bezierCurveTo(14, 50, -14, 50, -24, 32);
-    g.bezierCurveTo(-36, 10, -16, -4, -12, -24);
-    g.bezierCurveTo(-4, -12, 4, -22, 0, -50);
-    g.fill();
+    g.moveTo(0, -48);
+    g.bezierCurveTo(30, -18, 32, 12, 22, 30);
+    g.bezierCurveTo(13, 46, -13, 46, -22, 30);
+    g.bezierCurveTo(-32, 10, -15, -4, -11, -22);
+    g.bezierCurveTo(-4, -11, 4, -21, 0, -48);
+    g.stroke();
+    g.beginPath();
+    g.moveTo(0, -4);
+    g.bezierCurveTo(13, 10, 13, 26, 6, 33);
+    g.bezierCurveTo(2, 37, -2, 37, -6, 33);
+    g.bezierCurveTo(-13, 26, -9, 14, 0, -4);
+    g.stroke();
   },
   // A six-armed ice crystal.
   ARCTIC: (g) => {
-    g.lineWidth = 9;
-    g.lineCap = "round";
     for (let arm = 0; arm < 6; arm++) {
       g.save();
       g.rotate((arm * Math.PI) / 3);
       g.beginPath();
-      g.moveTo(0, 0);
+      g.moveTo(0, -8);
       g.lineTo(0, -46);
-      g.moveTo(0, -26);
-      g.lineTo(-13, -38);
-      g.moveTo(0, -26);
-      g.lineTo(13, -38);
+      g.moveTo(0, -24);
+      g.lineTo(-11, -35);
+      g.moveTo(0, -24);
+      g.lineTo(11, -35);
       g.stroke();
       g.restore();
     }
+    g.beginPath();
+    for (let k = 0; k < 6; k++) g.lineTo(8 * Math.sin((k * Math.PI) / 3), -8 * Math.cos((k * Math.PI) / 3));
+    g.closePath();
+    g.stroke();
   },
 };
 
+/** Fonts that ship with macOS, with plain fallbacks. */
+const SANS = "'Avenir Next', 'Futura', 'Helvetica Neue', Arial, sans-serif";
+
+/** Text with extra space between the letters, centred on x. `track` is
+ *  the gap as a share of the font size. */
+function spaced(g: CanvasRenderingContext2D, text: string, x: number, y: number, track: number) {
+  const size = parseFloat(/(\d+(?:\.\d+)?)px/.exec(g.font)?.[1] ?? "10");
+  const gap = size * track;
+  const widths = [...text].map((ch) => g.measureText(ch).width);
+  const total = widths.reduce((a, w) => a + w, 0) + gap * (text.length - 1);
+  let at = x - total / 2;
+  const align = g.textAlign;
+  g.textAlign = "left";
+  [...text].forEach((ch, i) => {
+    g.fillText(ch, at, y);
+    at += widths[i] + gap;
+  });
+  g.textAlign = align;
+}
+
+/** What each part of the print is made of: the colour it shows, or (for the
+ *  finish map) how rough and how metallic it is. */
+type Inks = { bare: string; body: string; foil: string; text: string };
+/** Roughness in green and metalness in blue, as three.js reads them. Bare
+ *  aluminium is bright and smooth, the printed ink matte, the foil a
+ *  smooth full metal. */
+const FINISH: Inks = { bare: "rgb(0,77,230)", body: "rgb(0,140,70)", foil: "rgb(0,60,255)", text: "rgb(0,140,70)" };
+
 /** The label wraps the lathe: u runs around the can, v from base to lid.
- *  Laid out like a tall energy-drink can: a big upright emblem, the name
- *  across the can beneath it, small print at the foot. The same design is
- *  printed on the front and the back. */
-function labelTexture(brand: Brand) {
-  const w = 1024;
-  const h = 1024;
-  const c = document.createElement("canvas");
-  c.width = w;
-  c.height = h;
-  const g = c.getContext("2d")!;
-  g.fillStyle = "#cfd4d6";
+ *  Front and back carry the same design: a foil emblem in a fine ring,
+ *  the name in wide-spaced capitals with a short foil rule and the tagline
+ *  under it, the volume at the foot, and a fine foil rule round the top
+ *  and bottom of the wall. Drawn once for colour and once for the finish. */
+function paintLabel(g: CanvasRenderingContext2D, w: number, h: number, brand: Brand, ink: Inks) {
+  g.fillStyle = ink.bare;
   g.fillRect(0, 0, w, h);
   // Canvas y grows downward while v grows toward the lid.
   const top = h * (1 - WALL_V1);
   const bottom = h * (1 - WALL_V0);
   const tall = bottom - top;
-  g.fillStyle = brand.body;
+  g.fillStyle = ink.body;
   g.fillRect(0, h * (1 - PRINT_V1), w, h * (PRINT_V1 - PRINT_V0));
-  // A thin band of small print round the top of the wall.
-  g.fillStyle = brand.accent;
-  g.fillRect(0, top + 5, w, 3);
+  // Fine double rules round the top and the foot of the wall.
+  g.fillStyle = ink.foil;
+  for (const [y, t] of [[top + tall * 0.045, 2], [top + tall * 0.058, 1], [bottom - tall * 0.058, 1], [bottom - tall * 0.045, 2]])
+    g.fillRect(0, y, w, t);
   for (let side = 0; side < 2; side++) {
     const cx = w * (0.25 + 0.5 * side);
+    // The canvas is stretched around the can, so everything is drawn
+    // narrow to come out with its proper proportions.
     g.save();
-    g.translate(cx, top + tall * 0.335);
-    // The canvas is stretched around the can, so shapes are drawn narrow
-    // to come out with their proper proportions.
-    const unit = tall * 0.0054;
+    g.translate(cx, top + tall * 0.3);
+    const unit = tall * 0.0024;
     g.scale(unit * LABEL_SQUEEZE, unit);
-    g.fillStyle = brand.accent;
-    g.strokeStyle = brand.accent;
+    g.strokeStyle = ink.foil;
+    g.lineJoin = "round";
+    g.lineCap = "round";
+    g.lineWidth = 2.2;
+    g.beginPath();
+    g.arc(0, 0, 66, 0, Math.PI * 2);
+    g.stroke();
+    g.lineWidth = 0.9;
+    g.beginPath();
+    g.arc(0, 0, 72, 0, Math.PI * 2);
+    g.stroke();
+    g.lineWidth = 3.4;
     EMBLEMS[brand.name]?.(g);
     g.restore();
 
     g.save();
-    g.translate(cx, top + tall * 0.715);
+    g.translate(cx, 0);
     g.scale(LABEL_SQUEEZE, 1);
-    g.fillStyle = brand.text;
-    g.textAlign = "center";
     g.textBaseline = "middle";
-    g.font = `900 ${Math.round(tall * 0.108)}px Impact, 'Arial Black', sans-serif`;
-    g.fillText(brand.name, 0, 0);
-    g.font = `700 ${Math.round(tall * 0.036)}px Arial, sans-serif`;
-    g.fillText("E N E R G Y", 0, tall * 0.085);
-    g.globalAlpha = 0.7;
-    g.font = `600 ${Math.round(tall * 0.03)}px Arial, sans-serif`;
-    g.fillText("500 ml", 0, tall * 0.215);
+    g.textAlign = "center";
+    g.fillStyle = ink.foil;
+    g.font = `600 ${Math.round(tall * 0.072)}px ${SANS}`;
+    spaced(g, brand.name, 0, top + tall * 0.6, 0.32);
+    g.fillRect(-tall * 0.05, top + tall * 0.66, tall * 0.1, 2);
+    g.fillStyle = ink.text;
+    g.font = `500 ${Math.round(tall * 0.024)}px ${SANS}`;
+    spaced(g, brand.line, 0, top + tall * 0.7, 0.42);
+    g.globalAlpha = 0.9;
+    g.font = `500 ${Math.round(tall * 0.021)}px ${SANS}`;
+    spaced(g, "500 ML", 0, top + tall * 0.88, 0.4);
     g.restore();
   }
-  const texture = new THREE.CanvasTexture(c);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.anisotropy = 8;
-  return texture;
+  // Small print up the seam between the two faces.
+  for (const at of [0, 0.5]) {
+    g.save();
+    g.translate(w * at + w * 0.02, top + tall * 0.5);
+    g.rotate(-Math.PI / 2);
+    g.scale(1, LABEL_SQUEEZE);
+    g.fillStyle = ink.text;
+    g.globalAlpha = 0.55;
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.font = `500 ${Math.round(tall * 0.016)}px ${SANS}`;
+    spaced(g, "CARBONATED · NO. 0" + (BRANDS.indexOf(brand) + 1), 0, 0, 0.4);
+    g.restore();
+  }
+}
+
+function labelMaps(brand: Brand) {
+  const make = (ink: Inks) => {
+    const c = document.createElement("canvas");
+    c.width = 2048;
+    c.height = 2048;
+    paintLabel(c.getContext("2d")!, c.width, c.height, brand, ink);
+    const texture = new THREE.CanvasTexture(c);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.anisotropy = 8;
+    return texture;
+  };
+  const color = make({ bare: "#cfd4d6", body: brand.body, foil: brand.foil, text: brand.text });
+  color.colorSpace = THREE.SRGBColorSpace;
+  return { color, finish: make(FINISH) };
 }
 
 /** The user's own picture as the can's print: the same picture on the front
@@ -442,16 +525,24 @@ export async function setCustomLabel(dataUrl: string) {
 function materialFor(brand: Brand) {
   let material = materials.get(brand.name);
   if (!material) {
+    const { color, finish } = labelMaps(brand);
+    // The finish map sets roughness and metalness point by point; these
+    // multiply it.
     material = new THREE.MeshStandardMaterial({
-      map: labelTexture(brand),
-      metalness: 0.85,
-      roughness: 0.32,
+      map: color,
+      roughnessMap: finish,
+      metalnessMap: finish,
+      metalness: 1,
+      roughness: 1,
       envMapIntensity: 1.15,
     });
     materials.set(brand.name, material);
   }
   return material;
 }
+
+/** A user's picture is printed as before: one even, fairly glossy metal. */
+const CUSTOM_FINISH = { metalness: 0.85, roughness: 0.32 };
 
 /** Where the tab and the opening sit on the lid of a pristine can. */
 const TAB_AT = [0, HALF - 2.2, 7] as const;
@@ -478,7 +569,8 @@ export class CanMesh {
   constructor(brand: Brand, private readonly style: number) {
     this.material = materialFor(brand).clone();
     this.ownMap = this.material.map;
-    if (custom) this.material.map = custom;
+    this.ownFinish = this.material.roughnessMap;
+    if (custom) this.relabel(custom);
     this.mesh = new THREE.Mesh(geometry, this.material);
     this.mesh.morphTargetInfluences = new Array(2 + CRUSH_STYLES.length).fill(0);
     this.mouth.visible = false;
@@ -488,9 +580,13 @@ export class CanMesh {
   }
 
   private readonly ownMap: THREE.Texture | null;
+  private readonly ownFinish: THREE.Texture | null;
   /** Print the user's picture, or the can's own brand again (null). */
   relabel(map: THREE.Texture | null) {
     this.material.map = map ?? this.ownMap;
+    this.material.roughnessMap = this.material.metalnessMap = map ? null : this.ownFinish;
+    this.material.metalness = map ? CUSTOM_FINISH.metalness : 1;
+    this.material.roughness = map ? CUSTOM_FINISH.roughness : 1;
     this.material.needsUpdate = true;
   }
 
