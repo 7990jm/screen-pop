@@ -178,6 +178,7 @@ pub fn run() {
             clickthrough::set_drag_lock,
             clickthrough::set_shake_summon,
             haptics::haptic,
+            haptics::haptic_tick,
             windows::list_windows,
             shortcuts::set_shortcuts,
         ])

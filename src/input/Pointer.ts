@@ -1,4 +1,5 @@
 import { CRUSH_STEPS, crushStage } from "../world/Can";
+import { tick } from "./haptics";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { World } from "../world/World";
@@ -53,12 +54,26 @@ export function attachPointer(target: HTMLElement, world: World) {
 
   // Force click: pressing harder on an empty can crushes it further. The
   // trackpad reports 1 at a normal click and about 3 at full force.
+  let lastForce = 0;
+  let lastTick = 0;
   addEventListener("webkitmouseforcewillbegin", (e) => e.preventDefault());
   addEventListener("webkitmouseforcechanged", (e) => {
     if (!holding || dragging || heldId === null) return;
     const force = (e as MouseEvent & { webkitForce?: number }).webkitForce ?? 0;
     // In five steps, each needing a harder press than the last.
     const stage = crushStage(force);
+    // Texture while pressing: a light click for every bit more force, so
+    // the metal is felt giving way between the louder steps (드르륵).
+    if (world.crushableNow(heldId)) {
+      const now = performance.now();
+      if (force > lastForce + 0.08 && now - lastTick > 28) {
+        tick(force > 2 ? 4 : 3);
+        lastTick = now;
+        lastForce = force;
+      } else if (force < lastForce - 0.2) {
+        lastForce = force;
+      }
+    }
     if (stage > 0) world.crush(heldId, stage / CRUSH_STEPS);
   });
   // Without a force trackpad, each double-click crushes one notch.
@@ -76,6 +91,7 @@ export function attachPointer(target: HTMLElement, world: World) {
   const drop = () => {
     if (!holding) return;
     holding = false;
+    lastForce = 0;
     heldId = null;
     world.release();
     void invoke("set_drag_lock", { locked: false });

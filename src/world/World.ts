@@ -319,6 +319,12 @@ export class World {
     });
   }
 
+  /** Whether pressing on this can would still crush it further. */
+  crushableNow(id: number) {
+    const can = this.cans.get(id)?.can;
+    return !!can && can.crushable && can.crushed < 1;
+  }
+
   /** Squeeze a can toward `level` (0 to 1); only empty cans give. */
   crush(id: number, level: number) {
     const can = this.cans.get(id)?.can;
