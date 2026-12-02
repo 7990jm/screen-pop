@@ -89,3 +89,8 @@ docs/           기획서, 진행 상황(STATUS.md), 개발 기록, 사용 안�
 - 캔의 VOLT, BLAZE, ARCTIC은 가상 브랜드이고 실제 상표는 쓰지 않았다.
 - 효과음 출처(Freesound 등)는 `public/sounds/README.md`에 파일별로 적어 두었다.
 - Windows용 창 위치 코드는 들어 있지만 Windows에서 실행해 보지는 않았다.
+
+## 라이선스
+
+MIT. 코드는 출처(이 저장소)만 남기면 자유롭게 쓰고 고치고 다시 배포해도 된다. 전문은 [`LICENSE`](LICENSE).
+효과음 중 Freesound 것은 CC0, 나머지는 직접 녹음하거나 생성한 것이다.
