@@ -71,7 +71,7 @@ npm run dist                       # 배포용 .app 과 .dmg
 src-tauri/      네이티브(Rust): 투명 창, 클릭 통과, 창 위치, 가속도계, 단축키
 sensor-helper/  가속도계 읽기와 두드리기 감지
 src/            화면(TypeScript): 물리, 캔 규칙, 그래픽, 소리, 설정
-public/sounds/  효과음과 출처
+public/sounds/  효과음
 docs/           설치와 사용 안내(guide.html, dmg에 함께 들어감)
 scripts/        dmg 만들기와 설치 도우미
 ```
@@ -88,10 +88,8 @@ scripts/        dmg 만들기와 설치 도우미
 ## 참고
 
 - 캔의 VOLT, BLAZE, ARCTIC은 가상 브랜드이고 실제 상표는 쓰지 않았다.
-- 효과음 출처(Freesound 등)는 `public/sounds/README.md`에 파일별로 적어 두었다.
 - Windows용 창 위치 코드는 들어 있지만 Windows에서 실행해 보지는 않았다.
 
 ## 라이선스
 
-MIT. 코드는 출처(이 저장소)만 남기면 자유롭게 쓰고 고치고 다시 배포해도 된다. 전문은 [`LICENSE`](LICENSE).
-효과음 중 Freesound 것은 CC0, 나머지는 직접 녹음하거나 생성한 것이다.
+MIT. 누구나 쓰고 고치고 다시 배포할 수 있다. 다시 배포할 때는 [`LICENSE`](LICENSE) 파일을 함께 넣는다.

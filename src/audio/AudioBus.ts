@@ -98,8 +98,7 @@ function noise(seconds: number, from: number, to: number, gain: number, type: Bi
 
 /** Recorded sounds in `public/sounds`, several takes of each so that no
  *  two in a row are the same: `sounds/<name>-N.mp3`. The crushes are our own
- *  recording, cleaned of hum and cut into single sounds; where the rest
- *  came from is listed in `public/sounds/README.md`. */
+ *  recording, cleaned of hum and cut into single sounds. */
 const CLIPS = {
   "crush-short": 6, "crush-long": 5, open: 2, burst: 1, bin: 3, clink: 6, knock: 2, shake: 5,
   "splash-small": 3, "splash-mid": 3, "splash-big": 2, gurgle: 2,
