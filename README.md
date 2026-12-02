@@ -63,7 +63,7 @@ npm run dist                       # 배포용 .app 과 .dmg
 | 테스트 | Vitest, cargo test | 자동 테스트와 배포용 앱 자가 테스트 |
 | AI 도구 | Claude Code, ChatGPT | 코드 작성은 Claude Code, 기획 정리는 ChatGPT |
 
-음료 표현은 MLS-MPM, FLIP, LiquidFun 등 여섯 차례 바꿔 가며 비교했다. 과정은 `docs/devlog/README.md`에 있다.
+음료 표현은 MLS-MPM, FLIP, LiquidFun 등 여섯 차례 바꿔 가며 비교한 끝에 LiquidFun으로 정했다.
 
 ## 폴더
 
@@ -72,7 +72,8 @@ src-tauri/      네이티브(Rust): 투명 창, 클릭 통과, 창 위치, 가�
 sensor-helper/  가속도계 읽기와 두드리기 감지
 src/            화면(TypeScript): 물리, 캔 규칙, 그래픽, 소리, 설정
 public/sounds/  효과음과 출처
-docs/           기획서, 진행 상황(STATUS.md), 개발 기록, 사용 안내
+docs/           설치와 사용 안내(guide.html, dmg에 함께 들어감)
+scripts/        dmg 만들기와 설치 도우미
 ```
 
 ## 만든 사람
