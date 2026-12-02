@@ -31,7 +31,7 @@
 
 macOS 13 이상. 개발과 확인은 Apple Silicon 맥북(macOS 26)에서 했다.
 
-1. `Screen Pop.dmg`를 열고 `설치하기.command`를 더블클릭한다.
+1. [Releases](https://github.com/7990jm/screen-pop/releases/latest)에서 `.dmg`를 받아 열고 `설치하기.command`를 더블클릭한다. (Apple Silicon 맥용)
 2. 애플 서명이 없는 앱이라 "열 수 없습니다" 경고가 뜨면 시스템 설정 → 개인정보 보호 및 보안 → "그래도 열기"를 누른 뒤 다시 실행한다.
 
 자세한 순서는 `scripts/installer/먼저 읽어 주세요.txt`와 `docs/guide.html`에 있다.
