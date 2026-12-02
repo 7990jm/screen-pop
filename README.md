@@ -56,7 +56,7 @@ npm run dist                       # 배포용 .app 과 .dmg
 |---|---|---|
 | 앱 틀 | Tauri 2 (Rust) | 투명 창, 클릭 통과, 다른 앱 창 위치 읽기, 전역 단축키 |
 | 화면 | TypeScript, Vite | 캔과 음료를 그리는 화면 코드와 빌드 |
-| 그래픽 | Three.js, WebGPU | 캔 3D 모델, 금속 재질, 부풀기와 찌그러짐 |
+| 그래픽 | Three.js, WebGPU | 캔 3D 모델, 무광 인쇄와 금박 재질, 부풀기와 찌그러짐 |
 | 물리 | Rapier2D, LiquidFun | Rapier2D로 시작해 LiquidFun으로 전환. 캔과 음료를 한 엔진에서 계산 |
 | 소리 | Web Audio API | 직접 녹음한 찌그러뜨리기 소리 11개를 무작위로 재생 |
 | 노트북 입력 | 트랙패드, 가속도계 | 포스 클릭 압력과 진동, 두드리기와 기울이기 감지 |
